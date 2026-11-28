@@ -7,6 +7,7 @@
 // when one is given, and jumps blindly every half second otherwise.
 
 #include <Geode/modify/AppDelegate.hpp>
+#include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/GJEffectManager.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
@@ -34,6 +35,57 @@ namespace {
 
 bool g_smokeTakeover = false;  // a press ends the auto part whatever the setting says
 std::string g_lastNotice;      // the test waits for some
+
+// "perf:start" … "perf:report:<tag>": what the mod's recording takes of each frame, against the game layer's whole
+// update (smoke::timed).
+struct Perf {
+    bool on = false;
+    std::array<double, 3> frame{};              // this frame so far, by smoke::Timed (µs)
+    std::array<std::vector<double>, 3> frames;  // a value a frame, by smoke::Timed (µs)
+    std::vector<double> snapshots;              // each hidden checkpoint (µs)
+    std::vector<double> scenes;                 // each frame's whole scene, update and drawing (µs)
+    std::vector<double> intervals;              // from one frame's scene to the next one's (µs)
+    std::optional<std::chrono::steady_clock::time_point> lastScene;
+};
+Perf g_perf;
+
+// In ms: mean, median, 95th and 99th percentile, max.
+std::string perfLine(std::vector<double> v) {
+    if (v.empty()) return "none";
+    std::sort(v.begin(), v.end());
+    auto at = [&](double q) { return v[std::min(v.size() - 1, static_cast<size_t>(q * static_cast<double>(v.size() - 1) + 0.5))] / 1000; };
+    double sum = 0;
+    for (double x : v) sum += x;
+    return fmt::format("mean {:.3f} p50 {:.3f} p95 {:.3f} p99 {:.3f} max {:.3f} ms", sum / static_cast<double>(v.size()) / 1000,
+        at(0.5), at(0.95), at(0.99), v.back() / 1000);
+}
+
+double perfSum(std::vector<double> const& v) {
+    double sum = 0;
+    for (double x : v) sum += x;
+    return sum;
+}
+
+void perfReport(PlayLayer* pl, std::string_view tag) {
+    auto& p = g_perf;
+    auto const& frames = p.frames[static_cast<size_t>(smoke::Timed::Frame)];
+    auto const& record = p.frames[static_cast<size_t>(smoke::Timed::Record)];
+    auto const& snaps = p.frames[static_cast<size_t>(smoke::Timed::Snapshot)];
+    log::info("PERF {}: {} objects, {} frames; frame (game layer update) {}", tag, pl->m_objects ? pl->m_objects->count() : 0,
+        frames.size(), perfLine(frames));
+    log::info("PERF {}: recording a frame {}", tag, perfLine(record));
+    log::info("PERF {}: hidden checkpoints a frame {}", tag, perfLine(snaps));
+    log::info("PERF {}: {} hidden checkpoints, each {}", tag, p.snapshots.size(), perfLine(p.snapshots));
+    double all = perfSum(frames);
+    if (all > 0) {
+        log::info("PERF {}: of the frames' time: recording {:.1f}%, hidden checkpoints {:.1f}%", tag,
+            100 * perfSum(record) / all, 100 * perfSum(snaps) / all);
+    }
+    log::info("PERF {}: scene (update and drawing) {}", tag, perfLine(p.scenes));
+    double between = perfSum(p.intervals);
+    log::info("PERF {}: between frames {}; {:.1f} FPS", tag, perfLine(p.intervals),
+        between > 0 ? static_cast<double>(p.intervals.size()) * 1e6 / between : 0.0);
+}
 
 struct RefRow {
     float x = 0, y = 0, rot = 0;
@@ -1990,7 +2042,7 @@ void smokeSetting(std::string const& key, std::string const& value) {
         restores.push_back([key, was] { Mod::get()->setSettingValue<double>(key, was); });
         mod->setSettingValue<double>(key, utils::numFromString<double>(value).unwrapOr(was));
     }
-    else if (key == "language") {
+    else if (key == "language" || key == "recording") {
         auto was = mod->getSettingValue<std::string>(key);
         restores.push_back([key, was] { Mod::get()->setSettingValue<std::string>(key, was); });
         mod->setSettingValue<std::string>(key, value);
@@ -2811,6 +2863,19 @@ void nextAction() {
         log::info("Smoke test: the mod's hidden checkpoints {}", t.snapshots ? "on" : "off");
         return next();
     }
+    if (op == "perf") {
+        if (rest == "start") {
+            g_perf = Perf{};
+            g_perf.on = true;
+            log::info("Smoke test: PERF start");
+        } else {
+            std::string_view tag = rest;
+            if (tag.starts_with("report:")) tag.remove_prefix(7);
+            perfReport(pl, tag);
+            g_perf.on = false;
+        }
+        return next();
+    }
     if (op == "watch") {
         g_smoke.watchX = rest == "off" ? NAN : utils::numFromString<float>(rest).unwrapOr(NAN);
         return next();
@@ -3083,6 +3148,25 @@ bool keepsPlaying() {
 
 bool takesSnapshots() {
     return !g_smoke.active || g_smoke.snapshots;
+}
+
+void timed(Timed what, double us) {
+    auto& p = g_perf;
+    if (!p.on) return;
+    if (what == Timed::Scene) {
+        p.scenes.push_back(us);
+        return;
+    }
+    auto i = static_cast<size_t>(what);
+    if (what == Timed::Snapshot) p.snapshots.push_back(us);
+    if (what != Timed::Frame) {
+        p.frame[i] += us;
+        return;
+    }
+    // The frame's end: its values in.
+    p.frame[i] = us;
+    for (size_t k = 0; k < p.frames.size(); k++) p.frames[k].push_back(p.frame[k]);
+    p.frame = {};
 }
 
 void noticed(std::string const& text) {
@@ -3621,6 +3705,28 @@ class $modify(SPCSmokePressProbe, GJBaseGameLayer) {
             g_smoke.autoPartPresses++;
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+// "perf": the game layer's whole update of a frame in the level (the mod's hooks in it), the frame for smoke::timed.
+class $modify(SPCSmokePerfProbe, GJBaseGameLayer) {
+    void update(float dt) {
+        if (!g_perf.on || static_cast<GJBaseGameLayer*>(PlayLayer::get()) != this) return GJBaseGameLayer::update(dt);
+        smoke::Timer timer(smoke::Timed::Frame);
+        GJBaseGameLayer::update(dt);
+    }
+};
+
+// "perf": each frame's whole scene (the game's update and the drawing), and the time from one frame to the next.
+class $modify(SPCSmokePerfScene, CCDirector) {
+    void drawScene() {
+        auto& p = g_perf;
+        if (!p.on) return CCDirector::drawScene();
+        auto now = std::chrono::steady_clock::now();
+        if (p.lastScene) p.intervals.push_back(std::chrono::duration<double, std::micro>(now - *p.lastScene).count());
+        p.lastScene = now;
+        smoke::Timer timer(smoke::Timed::Scene);
+        CCDirector::drawScene();
     }
 };
 

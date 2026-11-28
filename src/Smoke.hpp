@@ -4,6 +4,7 @@
 
 #include "Storage.hpp"
 
+#include <chrono>
 #include <string>
 
 // Where the smoke test comes into the gameplay code (main.cpp). Development builds have it: built with
@@ -11,7 +12,20 @@
 // test, and they do nothing.
 namespace smoke {
 
+// What the smoke test times ("perf"): the mod's hidden checkpoints, its recording before each step (the hidden
+// checkpoints in it), the game layer's whole update (a frame), and the whole scene of a frame, update and drawing.
+enum class Timed { Snapshot, Record, Frame, Scene };
+
 #ifdef SPC_SMOKE
+
+void timed(Timed what, double us);
+// Times the block it's in.
+struct Timer {
+    Timed what;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    explicit Timer(Timed what) : what(what) {}
+    ~Timer() { timed(what, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count()); }
+};
 
 bool takesOver();     // a press ends the auto part whatever the setting says
 bool keepsPlaying();  // the game doesn't pause when its window goes to the background
@@ -29,6 +43,9 @@ void quitting();
 
 #else
 
+struct Timer {
+    explicit Timer(Timed) {}
+};
 inline bool takesOver() { return false; }
 inline bool keepsPlaying() { return false; }
 inline bool takesSnapshots() { return true; }

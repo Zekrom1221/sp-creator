@@ -20,6 +20,8 @@ struct Entry {
 constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"Wait until the auto part ends", "Дождись конца авто-части"},
     {"Too early: play {:.1f} s after the spawn first", "Рано: сначала сыграй {:.1f} с после спавна"},
+    {"SP recording is off: the SP recording setting", "Запись SP выключена: настройка SP recording"},
+    {"SPs are placed in practice only: the SP recording setting", "SP ставятся только в практике: настройка SP recording"},
     {"Placed {}", "Поставлен {}"},
     {"No SPs in this level yet", "В этом уровне пока нет SP"},
     {"No SP selected: switch to the one to delete", "SP не выбран: переключись на тот, который удалить"},

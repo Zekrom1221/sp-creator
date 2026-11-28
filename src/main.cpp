@@ -186,6 +186,24 @@ bool blockInput() {
     return !smoke::takesOver() && Mod::get()->getSettingValue<bool>("block-input");
 }
 
+// The SP recording setting: when the attempt is recorded, which placing an SP needs.
+enum class Recorded { Always, InPractice, Off };
+
+Recorded recorded() {
+    auto when = Mod::get()->getSettingValue<std::string>("recording");
+    if (when == "Off") return Recorded::Off;
+    if (when == "Only in practice") return Recorded::InPractice;
+    return Recorded::Always;
+}
+
+bool recordsNow(PlayLayer* pl) {
+    switch (recorded()) {
+        case Recorded::Off: return false;
+        case Recorded::InPractice: return pl->m_isPracticeMode;
+        default: return true;
+    }
+}
+
 constexpr float NOTICE_SECONDS = 1.5f;
 
 // The mod keeps one notification: Geode queues notifications and shows each for its full time, so
@@ -1044,7 +1062,11 @@ void playStep(PlayLayer* pl, double unit) {
 
 void takeSnapshot(PlayLayer* pl) {
     if (!smoke::takesSnapshots()) return;
-    auto cp = pl->createCheckpoint();
+    CheckpointObject* cp = nullptr;
+    {
+        smoke::Timer timer(smoke::Timed::Snapshot);
+        cp = pl->createCheckpoint();
+    }
     if (!cp) return;
     auto pressed = [](PlayerObject* p) { return p ? Pressed{p->m_jumpBuffered, p->m_stateRingJump} : Pressed{}; };
     g_rec.snapshots.push_back({g_rec.step, g_rec.clock, cp, g_rec.holds, g_rec.inputSeq,
@@ -1086,6 +1108,18 @@ void recordStep(PlayLayer* pl) {
     }
     while (!r.inputs.empty() && r.inputs.front().step < r.firstStep) r.inputs.pop_front();
     while (!r.snapshots.empty() && r.snapshots.front().step < r.firstStep) r.snapshots.pop_front();
+}
+
+// Before a step with the recording off (the setting): nothing kept, so it starts afresh once it's on again. The
+// inputs of the step to come stay: the first step recorded may need them.
+void skipStep() {
+    auto& r = g_rec;
+    r.frames.clear();
+    r.times.clear();
+    r.snapshots.clear();
+    while (!r.inputs.empty() && r.inputs.front().step < r.step) r.inputs.pop_front();
+    r.tailFor = nullptr;
+    r.tailLast.reset();
 }
 
 // Position of an SP in g_session.sps, -1 for the level's own start.
@@ -1202,6 +1236,16 @@ bool placeSP() {
     if (!storage::level()) {
         notify(NotificationIcon::Warning, storage::offMsg());
         return true;
+    }
+    switch (recorded()) {
+        case Recorded::Off:
+            notify(NotificationIcon::Warning, Msg::RecordingOff);
+            return true;
+        case Recorded::InPractice:
+            if (pl->m_isPracticeMode) break;
+            notify(NotificationIcon::Warning, Msg::RecordingInPractice);
+            return true;
+        default: break;
     }
     if (g_play.sp && g_play.controlling) {
         notify(NotificationIcon::Warning, Msg::WaitAutoPart);
@@ -1729,7 +1773,9 @@ class $modify(SPCBaseLayer, GJBaseGameLayer) {
             smoke::beforeStep(pl);
             if (g_play.sp) playStep(pl, g_stepUnit);
             smoke::afterAutoPartStep(pl);
-            recordStep(pl);
+            smoke::Timer timer(smoke::Timed::Record);
+            if (recordsNow(pl)) recordStep(pl);
+            else skipStep();
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         g_rec.step++;

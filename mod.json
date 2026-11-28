@@ -48,6 +48,13 @@
             "description": "Place an SP where you are now. Starting from it replays the last <cy>auto part length</c> seconds of your run, then gives you control here.",
             "category": "gameplay"
         },
+        "recording": {
+            "type": "string",
+            "default": "Always",
+            "one-of": ["Always", "Only in practice", "Off"],
+            "name": "SP recording",
+            "description": "To place an SP at any moment, the mod keeps a short record of your run. <cy>Only in practice</c>: in practice mode only. <cy>Off</c>: never, and no SPs can be placed; starting from your SPs works as always. The record takes a little of each frame, nothing when it's off."
+        },
         "switcher": {
             "type": "bool",
             "default": true,

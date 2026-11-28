@@ -13,6 +13,8 @@ namespace text {
     enum class Msg {
         WaitAutoPart,
         TooEarly,         // {seconds}
+        RecordingOff,
+        RecordingInPractice,
         Placed,           // {SP label}
         NoSPs,
         NoSPSelected,
