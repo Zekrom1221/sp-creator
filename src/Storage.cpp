@@ -3,6 +3,7 @@
 #include "Convert2081.hpp"
 #include "Disk.hpp"
 
+#include <Geode/cocos/support/zip_support/ZipUtils.h>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/string.hpp>
 
@@ -98,6 +99,9 @@ storage::Notice g_offBecause = storage::Notice::None;  // what load() gave up on
 // from the middle of the level's and shift every level object after them. Between the batches, the counter runs
 // from FOREIGN_FIRST_ID instead, far past any level's objects, and the level's goes on where it stopped.
 constexpr int FOREIGN_FIRST_ID = 0x40000000;
+// Objects of an entry that a full one hasn't (another mod's, as Eclipse's Layout Mode makes; matchFullLevel()): their
+// unique IDs, in the order the entry has them, the same each time.
+constexpr int EXTRA_FIRST_ID = 0x48000000;
 struct Loading {
     PlayLayer* layer = nullptr;  // only compared
     bool on = false;        // between the level's first batch and its last
@@ -251,15 +255,40 @@ int highDetailObjects(PlayLayer* pl) {
     return count;
 }
 
+bool fullMapped();
+int levelObjects(PlayLayer* pl);
+
+// The objects: of a full entry (as matchFullLevel() numbered this one's), whatever this entry made.
 matjson::Value identity(PlayLayer* pl) {
-    return matjson::makeObject({
+    auto out = matjson::makeObject({
         {"format", FORMAT_VERSION},
         {"game", Loader::get()->getGameVersion()},
         {"platform", GEODE_PLATFORM_SHORT_IDENTIFIER},
         {"name", std::string(pl->m_level->m_levelName)},
         {"version", pl->m_level->m_levelVersion},
-        {"objects", static_cast<int>(pl->m_objects->count())},
+        {"objects", fullMapped() ? levelObjects(pl) : static_cast<int>(pl->m_objects->count())},
     });
+    // Not one of IDENTITY_KEYS (1.0.0 has no such field): the level's string as saved, which tells an update from an
+    // entry whose objects another mod changed (load()). Own levels' strings change at each save of the level.
+    auto const& string = pl->m_level->m_levelString;
+    if (!string.empty()) out["string"] = fmt::format("{:016x}", hashBytes(string.c_str(), string.size()));
+    return out;
+}
+
+int objectsIn(matjson::Value const& info) {
+    return info.isObject() && info.contains("objects") ? static_cast<int>(info["objects"].asInt().unwrapOr(0)) : 0;
+}
+
+// The same level as when the SPs of `saved` were placed (its string, game and version), whatever objects this entry
+// has. False without the string (level.json of 1.0.0, a level without one).
+bool sameString(matjson::Value const& saved, matjson::Value const& now) {
+    if (!saved.isObject() || !now.contains("string") || !saved.contains("string") || saved["string"] != now["string"]) {
+        return false;
+    }
+    for (auto key : {"format", "game", "platform", "version"}) {
+        if (!saved.contains(key) || saved[key] != now[key]) return false;
+    }
+    return true;
 }
 
 // What saved checkpoints depend on: the same level version, game version and platform (not the name).
@@ -289,27 +318,357 @@ bool sameGame(matjson::Value const& saved, matjson::Value const& now) {
     return true;
 }
 
+// What an object's print is made of (printOf()), taken from the object or read from the level's string (each
+// field of the type the object has it in: the same bytes go into the hash).
+struct PrintFields {
+    int id = 0;
+    float x = 0, y = 0;
+    float rotationX = 0, rotationY = 0;
+    float scaleX = 1, scaleY = 1;
+    bool flipX = false, flipY = false;
+    std::vector<short> groups;
+};
+
+PrintFields fieldsOf(GameObject* obj) {
+    PrintFields f;
+    f.id = obj->m_objectID;
+    f.x = obj->m_startPosition.x;
+    f.y = obj->m_startPosition.y;
+    f.rotationX = obj->m_startRotationX;
+    f.rotationY = obj->m_startRotationY;
+    f.scaleX = obj->m_startScaleX;
+    f.scaleY = obj->m_startScaleY;
+    f.flipX = obj->m_startFlipX;
+    f.flipY = obj->m_startFlipY;
+    if (obj->m_groups) {
+        for (int i = 0; i < obj->m_groupCount && i < static_cast<int>(obj->m_groups->size()); i++) f.groups.push_back((*obj->m_groups)[i]);
+    }
+    return f;
+}
+
 // An object as the level created it, before anything moves it: kind, start position, rotation (unless
 // `rotation` is false), scale and flip, groups. Not a trigger's settings: one changed where it stands stays the
 // same object, and what it was doing at an SP goes on as it was, as the rest of the SP's state does.
-uint64_t printOf(GameObject* obj, bool rotation) {
+uint64_t printOf(PrintFields const& f, bool rotation) {
     uint64_t h = FNV_OFFSET;
     auto add = [&h](auto const& value) { h = hashBytes(&value, sizeof(value), h); };
-    add(obj->m_objectID);
-    add(obj->m_startPosition.x);
-    add(obj->m_startPosition.y);
+    add(f.id);
+    add(f.x);
+    add(f.y);
     if (rotation) {
-        add(obj->m_startRotationX);
-        add(obj->m_startRotationY);
+        add(f.rotationX);
+        add(f.rotationY);
     }
-    add(obj->m_startScaleX);
-    add(obj->m_startScaleY);
-    add(obj->m_startFlipX);
-    add(obj->m_startFlipY);
-    if (obj->m_groups) {
-        for (int i = 0; i < obj->m_groupCount && i < static_cast<int>(obj->m_groups->size()); i++) add((*obj->m_groups)[i]);
-    }
+    add(f.scaleX);
+    add(f.scaleY);
+    add(f.flipX);
+    add(f.flipY);
+    for (short g : f.groups) add(g);
     return h;
+}
+
+uint64_t printOf(GameObject* obj, bool rotation) {
+    return printOf(fieldsOf(obj), rotation);
+}
+
+// An object of the level's string, read the way the game makes it (as far as its print goes), not made.
+struct StringObject {
+    PrintFields fields;
+    bool highDetail = false;  // left out in Low Detail Mode
+    bool hidden = false;      // made invisible: a portal like that gets no back (its part 38) as the level is made
+};
+
+// A number of the level's string, as the game reads it (atof: a double, then the field's type).
+template <class T>
+std::optional<T> numberIn(std::string_view s) {
+    double value = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    if (ec != std::errc() || end != s.data() + s.size() || !std::isfinite(value)) return std::nullopt;
+    // One the field's type can't hold: as near as it can (a cast would be undefined).
+    value = std::clamp(value, static_cast<double>(std::numeric_limits<T>::lowest()),
+        static_cast<double>(std::numeric_limits<T>::max()));
+    return static_cast<T>(value);
+}
+
+// The level's objects as its string lists them (after the level's own settings, ';' between objects, "key,value"
+// pairs in each), in that order. Nothing for a level whose string can't be read.
+std::optional<std::vector<StringObject>> stringObjects(GJGameLevel* level) {
+    if (!level || level->m_levelString.empty()) return std::nullopt;
+    std::string raw = ZipUtils::decompressString(level->m_levelString, false, 0);
+    if (raw.empty()) return std::nullopt;
+    std::vector<StringObject> out;
+    std::string_view s(raw);
+    size_t at = s.find(';');
+    if (at == std::string_view::npos) return out;
+    at++;
+    while (at < s.size()) {
+        size_t end = s.find(';', at);
+        if (end == std::string_view::npos) end = s.size();
+        auto object = s.substr(at, end - at);
+        at = end + 1;
+        if (object.empty()) continue;
+        StringObject o;
+        std::optional<float> rotation, rotationX, rotationY, scale, scaleX, scaleY;
+        size_t p = 0;
+        while (p < object.size()) {
+            size_t comma = object.find(',', p);
+            if (comma == std::string_view::npos) break;
+            auto key = object.substr(p, comma - p);
+            size_t next = object.find(',', comma + 1);
+            if (next == std::string_view::npos) next = object.size();
+            auto value = object.substr(comma + 1, next - comma - 1);
+            p = next + 1;
+            if (key == "1") o.fields.id = numberIn<int>(value).value_or(0);
+            else if (key == "2") o.fields.x = numberIn<float>(value).value_or(0.f);
+            else if (key == "3") o.fields.y = numberIn<float>(value).value_or(0.f) + 90.f;  // the game's ground is at 90
+            else if (key == "4") o.fields.flipX = value == "1";
+            else if (key == "5") o.fields.flipY = value == "1";
+            else if (key == "6") rotation = numberIn<float>(value);
+            else if (key == "131") rotationX = numberIn<float>(value);
+            else if (key == "132") rotationY = numberIn<float>(value);
+            else if (key == "32") scale = numberIn<float>(value);
+            else if (key == "128") scaleX = numberIn<float>(value);
+            else if (key == "129") scaleY = numberIn<float>(value);
+            else if (key == "103") o.highDetail = value == "1";
+            else if (key == "135") o.hidden = value == "1";
+            else if (key == "57") {
+                size_t g = 0;
+                while (g <= value.size()) {
+                    size_t dot = value.find('.', g);
+                    if (dot == std::string_view::npos) dot = value.size();
+                    if (auto group = numberIn<short>(value.substr(g, dot - g)); group && *group > 0) o.fields.groups.push_back(*group);
+                    g = dot + 1;
+                }
+            }
+        }
+        o.fields.rotationX = rotationX.value_or(rotation.value_or(0.f));
+        o.fields.rotationY = rotationY.value_or(rotation.value_or(0.f));
+        o.fields.scaleX = scaleX.value_or(scale.value_or(1.f));
+        o.fields.scaleY = scaleY.value_or(scale.value_or(1.f));
+        out.push_back(std::move(o));
+    }
+    return out;
+}
+
+// The same object wherever the game put it as the level started: a print without the position (a UI settings
+// object moves its groups' objects into the screen's coordinates while the level makes them).
+uint64_t placelessPrint(PrintFields f) {
+    f.x = f.y = 0;
+    return printOf(f, true);
+}
+
+// Objects that come with parts of their own (a portal's back, a teleport's other end): the game makes those right
+// after them. One of these missing from an entry leaves its parts' count unknown.
+bool hasParts(int id) {
+    switch (id) {
+        case 10: case 11: case 12: case 13: case 15: case 16: case 17: case 45: case 46: case 47: case 99: case 101:
+        case 111: case 286: case 287: case 660: case 745: case 747: case 1331: case 1933: case 2064: case 2902:
+            return true;
+        default: return false;
+    }
+}
+
+// Where the level objects of this entry stand in a full entry of the level (Low Detail Mode off, no mod leaving
+// any out): this entry's objects walked along the level's string in order. Each of the string's objects, then the
+// parts the game makes for it; at the end what it adds after them all (the anticheat spike).
+struct FullPlaces {
+    std::vector<GameObject*> objects;  // this entry's, in m_objects order: not other mods' (their own IDs)
+    std::vector<int> place;            // by index in `objects`
+    int count = 0;                     // objects of a full entry
+    int extra = 0;                     // this entry's objects a full one doesn't have: their places from `count` on
+    std::vector<std::pair<int, PrintFields>> missing;  // full places this entry has no object at, and what's there
+    // Each place of a full entry: this entry's object there (null: none), what stands there (its ID and print), and
+    // whether Low Detail Mode leaves it out (a high detail object and its parts).
+    struct Slot {
+        GameObject* object = nullptr;
+        uint16_t id = 0;
+        uint64_t print = 0;
+        uint64_t keyPrint = 0;  // without rotation (levelKey()): of a place this entry has no object at
+        bool highDetail = false;
+    };
+    std::vector<Slot> slots;
+    std::string error;                 // empty: mapped
+    bool identity() const {
+        if (count != static_cast<int>(objects.size())) return false;
+        for (size_t i = 0; i < place.size(); i++) {
+            if (place[i] != static_cast<int>(i)) return false;
+        }
+        return true;
+    }
+};
+
+FullPlaces fullPlaces(PlayLayer* pl, std::vector<StringObject> const& string) {
+    FullPlaces out;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (obj->m_uniqueID < FOREIGN_FIRST_ID) out.objects.push_back(obj);
+    }
+    // In Low Detail Mode the game makes no high detail object: none of them can be one of this entry's.
+    bool low = pl->m_lowDetailMode;
+    std::unordered_map<uint64_t, std::vector<int>> exact, placeless;
+    for (int i = 0; i < static_cast<int>(string.size()); i++) {
+        if (low && string[i].highDetail) continue;
+        exact[printOf(string[i].fields, true)].push_back(i);
+        placeless[placelessPrint(string[i].fields)].push_back(i);
+    }
+    auto firstFrom = [](std::unordered_map<uint64_t, std::vector<int>> const& at, uint64_t key, int from) {
+        auto it = at.find(key);
+        if (it == at.end()) return -1;
+        auto k = std::lower_bound(it->second.begin(), it->second.end(), from);
+        return k == it->second.end() ? -1 : *k;
+    };
+    // How far on an object moved at the start is looked for.
+    constexpr int PLACELESS_REACH = 2000;
+    constexpr int PART = -1, AT_END = -2, EXTRA = -3;
+    std::vector<int> stringIndex(out.objects.size(), PART);  // or PART (of the string's object before it), AT_END
+    std::vector<int> partOf(out.objects.size(), -1);
+    std::vector<int> parts(string.size(), 0);
+    std::vector<char> present(string.size(), 0);
+    std::set<int> withParts;
+    int next = 0, last = -1;
+    for (size_t i = 0; i < out.objects.size(); i++) {
+        auto obj = out.objects[i];
+        if (obj == pl->m_anticheatSpike || obj->m_objectID == 0) {
+            stringIndex[i] = AT_END;
+            continue;
+        }
+        auto f = fieldsOf(obj);
+        int k = firstFrom(exact, printOf(f, true), next);
+        if (k < 0) {
+            int moved = firstFrom(placeless, placelessPrint(f), next);
+            if (moved >= 0 && moved - next < PLACELESS_REACH) k = moved;
+        }
+        if (k < 0) {
+            if (last < 0) {
+                out.error = fmt::format("object {} (ID {}) before any of the string's", i, obj->m_objectID);
+                return out;
+            }
+            // A hidden portal's back: the game makes it once another mod shows the portal (Eclipse's Layout Mode).
+            if (string[last].hidden && obj->m_objectID == 38) {
+                stringIndex[i] = EXTRA;
+                continue;
+            }
+            partOf[i] = last;
+            parts[last]++;
+            withParts.insert(string[last].fields.id);
+            continue;
+        }
+        stringIndex[i] = k;
+        present[k] = 1;
+        last = k;
+        next = k + 1;
+    }
+    // Full places: each object of the string, then its parts.
+    std::vector<int> start(string.size());
+    int p = 0;
+    for (size_t k = 0; k < string.size(); k++) {
+        start[k] = p;
+        if (!present[k]) {
+            int id = string[k].fields.id;
+            if ((hasParts(id) || withParts.contains(id)) && !(string[k].hidden && id != 747)) {
+                out.error = fmt::format("object {} of the string (ID {}) missing, with parts of its own", k, id);
+                return out;
+            }
+            out.missing.push_back({p, string[k].fields});
+        }
+        p += 1 + parts[k];
+    }
+    out.place.resize(out.objects.size());
+    std::vector<int> partsPlaced(string.size(), 0);
+    int atEnd = 0;
+    out.count = p + static_cast<int>(std::count(stringIndex.begin(), stringIndex.end(), AT_END));
+    out.slots.resize(out.count);
+    for (size_t k = 0; k < string.size(); k++) {
+        for (int n = 0; n <= parts[k]; n++) out.slots[start[k] + n].highDetail = string[k].highDetail;
+        if (!present[k]) {
+            auto& slot = out.slots[start[k]];
+            slot.id = static_cast<uint16_t>(string[k].fields.id);
+            slot.print = printOf(string[k].fields, true);
+            slot.keyPrint = printOf(string[k].fields, false);
+        }
+    }
+    for (size_t i = 0; i < out.objects.size(); i++) {
+        if (stringIndex[i] >= 0) out.place[i] = start[stringIndex[i]];
+        else if (stringIndex[i] == AT_END) out.place[i] = p + atEnd++;
+        else if (stringIndex[i] == EXTRA) out.place[i] = out.count + out.extra++;
+        else out.place[i] = start[partOf[i]] + 1 + partsPlaced[partOf[i]]++;
+        if (out.place[i] < out.count) {
+            auto& slot = out.slots[out.place[i]];
+            slot.object = out.objects[i];
+            slot.id = static_cast<uint16_t>(out.objects[i]->m_objectID);
+            slot.print = printOf(out.objects[i], true);
+        }
+    }
+    return out;
+}
+
+int& idCounter();
+int firstObjectOutOfOrder(PlayLayer* pl);
+
+// This entry against a full one of the level (matchFullLevel()): tried when the level made fewer objects or other
+// ones than a full entry (Low Detail Mode, another mod leaving some out: Eclipse's Layout Mode).
+struct FullLevel {
+    bool tried = false;
+    std::string error;    // tried and not mapped: the objects keep the IDs the game gave them
+    bool mapped = false;  // the objects got the IDs of their places in a full entry
+    FullPlaces places;
+    std::string set;      // mapped: the suffix of the folder of SPs for this set of objects ("-set-<hash>")
+} g_full;
+
+// The IDs a map of the game keys objects by, after the objects' IDs changed.
+void rekey(std::unordered_map<int, GameObject*>& map) {
+    std::unordered_map<int, GameObject*> now;
+    now.reserve(map.size());
+    for (auto const& [id, obj] : map) now[obj ? obj->m_uniqueID : id] = obj;
+    map = std::move(now);
+}
+
+// The level's objects with unique IDs of the level's own (not other mods', not the SPs'): one of a full entry has the ID
+// of its place there (FIRST_OBJECT_ID on). How many a full entry has: one past the highest place.
+int levelObjects(PlayLayer* pl) {
+    int count = 0;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        int id = obj->m_uniqueID;
+        if (id >= FIRST_OBJECT_ID && id < FOREIGN_FIRST_ID) count = std::max(count, id - FIRST_OBJECT_ID + 1);
+    }
+    return count;
+}
+
+// This entry's level objects by their places in a full entry (null: none there).
+std::vector<GameObject*> levelObjectsByPlace(PlayLayer* pl) {
+    std::vector<GameObject*> out(levelObjects(pl), nullptr);
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        int id = obj->m_uniqueID;
+        if (id >= FIRST_OBJECT_ID && id < FOREIGN_FIRST_ID) out[id - FIRST_OBJECT_ID] = obj;
+    }
+    return out;
+}
+
+bool fullMapped() {
+    return g_full.mapped;
+}
+
+// The unique IDs of this entry's objects are those of their places in a full entry: as the game gives them (no Low
+// Detail Mode, no mod leaving objects out), or as matchFullLevel() numbered them. Not if it couldn't.
+bool fullNumbering() {
+    return g_full.error.empty();
+}
+
+// The level's prints by their places in a full entry: this entry's objects, the string's for those it hasn't.
+std::vector<ObjectPrint> levelPrints(PlayLayer* pl) {
+    std::vector<ObjectPrint> out;
+    if (!g_full.mapped) {
+        out.reserve(pl->m_objects->count());
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) out.push_back({printOf(obj, true), static_cast<uint16_t>(obj->m_objectID)});
+        return out;
+    }
+    auto byPlace = levelObjectsByPlace(pl);
+    auto const& slots = g_full.places.slots;
+    out.resize(byPlace.size());
+    for (size_t p = 0; p < byPlace.size(); p++) {
+        if (auto obj = byPlace[p]) out[p] = {printOf(obj, true), static_cast<uint16_t>(obj->m_objectID)};
+        else if (p < slots.size()) out[p] = {slots[p].print, slots[p].id};
+    }
+    return out;
 }
 
 std::vector<ObjectPrint> printsOf(PlayLayer* pl) {
@@ -333,6 +692,22 @@ std::string levelKey(PlayLayer* pl) {
         case GJLevelType::Main: return fmt::format("main-{}", id);
         case GJLevelType::Editor: {
             uint64_t h = FNV_OFFSET;
+            if (g_full.mapped) {
+                // As a full entry has it: its objects by their places, those this entry hasn't as the string has them.
+                auto byPlace = levelObjectsByPlace(pl);
+                auto const& slots = g_full.places.slots;
+                for (size_t p = 0; p < byPlace.size(); p++) {
+                    uint64_t print = 0;
+                    if (auto obj = byPlace[p]) {
+                        if (obj->m_isHighDetail || obj == pl->m_anticheatSpike) continue;
+                        print = printOf(obj, false);
+                    }
+                    else if (p < slots.size() && !slots[p].highDetail) print = slots[p].keyPrint;
+                    else continue;
+                    h = hashBytes(&print, sizeof(print), h);
+                }
+                return fmt::format("editor-{:016x}", h);
+            }
             for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
                 if (obj->m_isHighDetail || obj == pl->m_anticheatSpike) continue;
                 auto print = printOf(obj, false);
@@ -445,7 +820,18 @@ void keepPrints() {
     if (g_level.printsKept || g_level.dir.empty() || g_level.prints.empty()) return;
     auto path = g_level.dir / PRINTS_FILE;
     // Written anew if they're another version's (or damaged): a version made of this folder takes them.
-    if (readPrints(path) == g_level.prints) {
+    auto kept = readPrints(path);
+    // This entry's prints for the objects it hasn't are the string's: those of a full entry, as it made them, stay, if
+    // they're this entry's for the objects it has.
+    auto keptHere = [&] {
+        if (!fullMapped() || kept.size() != g_level.prints.size()) return false;
+        auto const& slots = g_full.places.slots;
+        for (size_t p = 0; p < kept.size(); p++) {
+            if (p < slots.size() && slots[p].object && kept[p].hash != g_level.prints[p].hash) return false;
+        }
+        return true;
+    };
+    if (kept == g_level.prints || keptHere()) {
         g_level.printsKept = true;
         return;
     }
@@ -471,7 +857,8 @@ void readNames(std::vector<std::shared_ptr<StartPoint>> const& sps) {
             named++;
         }
     }
-    // Names of SPs that are gone (a damaged file set aside): a new SP could get the id, and the name with it.
+    // Names of SPs that are gone (a damaged file set aside): a new SP could get the id, and the name with it. Those of
+    // SP files there that this entry hasn't loaded stay (saveNames()).
     if (names.size() > named) storage::saveNames(sps);
 }
 
@@ -1169,9 +1556,18 @@ bool findOwnLevel2081(std::filesystem::path const& root, std::string const& key,
     return true;
 }
 
-// The open version's objects at their places.
+// The open version's objects at their places: in a full entry's order, a stand-in where this entry has none of its
+// objects (matchFullLevel()).
 std::vector<GameObject*> objectsByPlace(PlayLayer* pl) {
     std::vector<GameObject*> out;
+    if (g_full.mapped) {
+        out = levelObjectsByPlace(pl);
+        auto const& slots = g_full.places.slots;
+        for (size_t p = 0; p < out.size(); p++) {
+            if (!out[p] && p < slots.size()) out[p] = standIn(slots[p].id);
+        }
+        return out;
+    }
     out.reserve(pl->m_objects->count());
     for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) out.push_back(obj);
     return out;
@@ -1209,7 +1605,8 @@ OtherVersion readOtherVersion(PlayLayer* pl, std::filesystem::path const& dir) {
     OtherVersion out;
     RealObjects real;
     auto info = disk::readJson(dir / "level.json");
-    if (g_level.prints.empty() || info.isErr()) return out;
+    // Another mod's set of objects isn't numbered by places (matchFullLevel()): its SPs stay where they are.
+    if (g_level.prints.empty() || info.isErr() || !g_full.set.empty()) return out;
     out.from2081 = from2081(info.unwrap(), g_level.info);
     if (!out.from2081 && !sameGame(info.unwrap(), g_level.info)) return out;
     auto old = readPrints(dir / PRINTS_FILE);
@@ -1220,6 +1617,11 @@ OtherVersion readOtherVersion(PlayLayer* pl, std::filesystem::path const& dir) {
     // The same print, the same object; objects alike (on top of each other) pair up in order.
     std::unordered_map<uint64_t, std::vector<unsigned int>> where;
     for (unsigned int i = 0; i < g_level.prints.size(); i++) where[g_level.prints[i].hash].push_back(i);
+    // The open version's objects where its prints are: in m_objects' order, or at their places in a full entry
+    // (matchFullLevel()), null where this entry has none (its print is the level string's).
+    std::vector<GameObject*> present;
+    if (g_full.mapped) present = levelObjectsByPlace(pl);
+    else for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) present.push_back(obj);
     std::unordered_map<uint64_t, size_t> taken;
     // That version's unique IDs: its objects' places + FIRST_OBJECT_ID (load() checks the order). SPs of GD 2.2081
     // refer to them by their places.
@@ -1232,9 +1634,12 @@ OtherVersion readOtherVersion(PlayLayer* pl, std::filesystem::path const& dir) {
         auto it = where.find(old[i].hash);
         auto& next = taken[old[i].hash];
         if (it != where.end() && next < it->second.size() && g_level.prints[it->second[next]].id == old[i].id) {
-            byOldId[oldId] = byPlace[i] = static_cast<GameObject*>(pl->m_objects->objectAtIndex(it->second[next++]));
-            found++;
-            continue;
+            unsigned int at = it->second[next++];
+            if (auto obj = at < present.size() ? present[at] : nullptr) {
+                byOldId[oldId] = byPlace[i] = obj;
+                found++;
+                continue;
+            }
         }
         auto obj = standIn(old[i].id);
         if (!obj) return out;
@@ -1286,7 +1691,7 @@ OtherVersion readOtherVersion(PlayLayer* pl, std::filesystem::path const& dir) {
 
 // Could readOtherVersion() move SPs of `dir` over, as far as can be told without reading them?
 bool canMoveOver(std::filesystem::path const& dir) {
-    if (g_level.prints.empty()) return false;
+    if (g_level.prints.empty() || !g_full.set.empty()) return false;
     auto info = disk::readJson(dir / "level.json");
     if (info.isErr()) return false;
     bool old2081 = from2081(info.unwrap(), g_level.info);
@@ -1539,9 +1944,122 @@ void levelCounterBack() {
 
 #ifdef SPC_SMOKE
 bool g_foreignCounterOn = true;
+bool g_fullMatchOff = false;  // "fullmatch:off": matchFullLevel() does nothing, as before 1.1.0
 #else
 constexpr bool g_foreignCounterOn = true;
 #endif
+
+// SPs in a Low Detail Mode folder (<key>-ldm) or its versions: placed in that mode before 1.1.0, or with the high detail
+// objects not made (the setting off). They go by the IDs objects have in an entry in that mode: so does some of what
+// the game keeps in a checkpoint as plain numbers (the area effects it's in the middle of, say), which can't be told
+// apart to be moved over to a full entry's.
+bool lowDetailSPsIn(std::filesystem::path const& low) {
+    if (hasSPFiles(low)) return true;
+    for (auto const& v : versionsOf(low, matjson::Value::object())) {
+        if (v.sps > 0) return true;
+    }
+    return false;
+}
+
+// Such SPs of `level`, before it makes its objects: by its key, or, for the player's own levels (a key of their
+// objects), by the name in that mode's folders of their levels.
+bool oldLowDetailSPsOf(GJGameLevel* level) {
+    auto root = disk::saveDir() / g_root;
+    int id = level->m_levelID.value();
+    if (level->m_levelType == GJLevelType::Main) return lowDetailSPsIn(root / fmt::format("main-{}-ldm", id));
+    if (level->m_levelType != GJLevelType::Editor) return id > 0 && lowDetailSPsIn(root / fmt::format("online-{}-ldm", id));
+    std::string name = level->m_levelName;
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(root, ec); !ec && it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        auto folder = nameOf(it->path());
+        auto of = versionKeyOf(folder);
+        if (!folder.starts_with("editor-") || !(of.empty() ? folder : of).ends_with(LOW_DETAIL_SUFFIX)) continue;
+        auto saved = disk::readJson(it->path() / "level.json");
+        if (saved.isOk() && saved.unwrap()["name"].asString().unwrapOr("") == name && hasSPFiles(it->path())) return true;
+    }
+    return false;
+}
+
+// The level's folders of SPs placed with another mod's set of objects (matchFullLevel()), with SPs.
+bool otherSetSPs(std::filesystem::path const& root, std::string const& plainKey) {
+    auto prefix = plainKey + "-set-";
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(root, ec); !ec && it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        auto folder = nameOf(it->path());
+        if (folder.starts_with(prefix) && versionKeyOf(folder).empty() && hasSPFiles(it->path())) return true;
+    }
+    return false;
+}
+
+// Low Detail Mode with the high detail objects made all the same, and kept out of play (no section: nothing draws them
+// or collides with them): an entry in that mode then has a full entry's objects, with their IDs, and SPs are the same
+// with that mode and without it (the setting "ldm-shared").
+struct HighDetail {
+    PlayLayer* layer = nullptr;           // from its init (wantsHighDetail()) till it goes (layerGone())
+    bool keeping = false;
+    bool ready = false;                   // they're out: keptOut() keeps them out
+    bool failed = false;                  // the game left some out all the same, not all: SPs off in this entry
+    int made = 0;                         // objects the game made from the level's string, told to keep high detail ones
+    int notMade = 0;                      // of those, none came back
+    std::unordered_set<GameObject*> out;  // kept out of play (for the log)
+} g_highDetail;
+PlayLayer* g_highDetailCut = nullptr;     // a level cut off midway by another one's init (wantsHighDetail()): SPs off
+// Layers whose high detail objects are out of their sections (keepHighDetailOut()), each till it goes (layerGone()):
+// a level opened straight from another (a mod switching levels: the old one fades out for a while, still playing)
+// doesn't put the old one's back into sections they aren't in.
+std::vector<GJBaseGameLayer*> g_keptOutLayers;
+#ifdef SPC_SMOKE
+int g_keptOutBehind = 0;                  // smoke test: kept out for a layer behind a newer one
+#endif
+
+// While SPs are read in an entry without some objects of a full one (matchFullLevel()): stand-ins at their places.
+// An SP that keeps the state of one has it dropped (in play, not in its file); one that refers to one in any other way
+// can't be played in this entry.
+class MissingObjects {
+    std::set<GameObject*> m_standIns;
+    std::optional<UidMapOn> m_on;
+
+public:
+    explicit MissingObjects(PlayLayer* pl) {
+        if (!fullMapped() || g_full.places.missing.empty()) return;
+        auto map = pl->m_unk3680;
+        for (auto const& [place, fields] : g_full.places.missing) {
+            if (auto obj = standIn(static_cast<uint16_t>(fields.id))) {
+                map[FIRST_OBJECT_ID + place] = obj;
+                m_standIns.insert(obj);
+            }
+        }
+        m_on.emplace(pl, std::move(map));
+    }
+
+    // False if `sp` refers to objects this entry hasn't besides their states (`left` of them).
+    bool playable(StartPoint& sp, std::filesystem::path const& path, int& left) const {
+        left = 0;
+        if (m_standIns.empty()) return true;
+        int dropped = dropStandIns(sp.cp, m_standIns);
+        left = standInIdsIn(serializeCheckpoint(sp.cp));
+        if (left > 0) {
+#ifdef SPC_SMOKE
+            // Where they are in the checkpoint's string.
+            auto text = serializeCheckpoint(sp.cp);
+            int shown = 0;
+            for (size_t at = 0; at < text.size() && shown < 6;) {
+                size_t found = text.find(fmt::format("{}", FIRST_STAND_IN_ID).substr(0, 5), at);
+                if (found == std::string::npos) break;
+                size_t from = found > 60 ? found - 60 : 0;
+                log::info("Smoke test: STAND-IN REFERENCE at {} of {}: ...{}...", found, text.size(), text.substr(from, 90));
+                at = found + 10;
+                shown++;
+            }
+#endif
+            return false;
+        }
+        if (dropped > 0) log::info("SP file {}: {} states of objects this entry hasn't left out", path.filename(), dropped);
+        return true;
+    }
+};
 
 }
 
@@ -1559,13 +2077,156 @@ void foreignCounter(bool on) {
 void dump2081(bool on) {
     g_dump2081 = on;
 }
+
+void fullMatch(bool on) {
+    g_fullMatchOff = !on;
+}
 #endif
+
+#ifdef SPC_SMOKE
+void checkHighDetail(PlayLayer* pl, std::string_view tag) {
+    size_t all = pl->m_objects->count(), high = 0;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (obj->m_isHighDetail) high++;
+    }
+    size_t inSections = 0, outIn = 0;
+    for (size_t x = 0; x < pl->m_sections.size() && x < pl->m_sectionSizes.size(); x++) {
+        auto column = pl->m_sections[x];
+        auto sizes = pl->m_sectionSizes[x];
+        if (!column || !sizes) continue;
+        for (size_t y = 0; y < column->size() && y < sizes->size(); y++) {
+            auto section = (*column)[y];
+            if (!section) continue;
+            for (int i = 0; i < (*sizes)[y] && i < static_cast<int>(section->size()); i++) {
+                inSections++;
+                if (g_highDetail.out.contains((*section)[i])) outIn++;
+            }
+        }
+    }
+    size_t drawn = 0, active = 0;
+    for (auto obj : g_highDetail.out) {
+        if (obj->getParent() && obj->isVisible()) drawn++;
+    }
+    for (int i = 0; i < pl->m_activeObjectsCount && i < static_cast<int>(pl->m_activeObjects.size()); i++) {
+        if (g_highDetail.out.contains(pl->m_activeObjects[i])) active++;
+    }
+    log::info("Smoke test: HD {}: {} objects, {} high detail, {} kept out of play; {} in sections ({} of those kept "
+        "out), drawn {}, active {}; Low Detail Mode {} (the level's: {})", tag, all, high, g_highDetail.out.size(),
+        inSections, outIn, drawn, active, pl->m_lowDetailMode, pl->m_level->m_lowDetailModeToggled);
+}
+#endif
+
+bool wantsHighDetail(PlayLayer* pl, GJGameLevel* level) {
+    // One level at a time: one that's still making its objects that way goes on as the game has it.
+    if (g_highDetail.layer && g_highDetail.layer != pl && g_highDetail.keeping && !g_highDetail.ready) {
+        log::warn("A level was opened while another was making its high detail objects in Low Detail Mode: that one "
+            "makes the rest as the game has it, its SPs off");
+        g_highDetailCut = g_highDetail.layer;
+    }
+    g_highDetail = {};
+    g_highDetail.layer = pl;
+    if (!level || !level->m_lowDetailModeToggled || !level->m_lowDetailMode) return false;
+    if (!Mod::get()->getSettingValue<bool>("ldm-shared")) return false;
+    // The SPs placed in that mode before keep its numbering, and their folder.
+    if (oldLowDetailSPsOf(level)) {
+        log::info("Low Detail Mode as the game has it: the level has SPs placed in that mode apart");
+        return false;
+    }
+    g_highDetail.keeping = true;
+    return true;
+}
+
+// The game makes the level's objects in the layer's init, or in the frames after it (an online level from its page,
+// behind a loading circle): either way through GameObject::objectFromVector.
+bool makesHighDetail(GJBaseGameLayer* layer) {
+    return g_highDetail.keeping && !g_highDetail.ready && layer && static_cast<GJBaseGameLayer*>(g_highDetail.layer) == layer;
+}
+
+void madeForHighDetail(GameObject* obj) {
+    g_highDetail.made++;
+    g_highDetail.notMade += !obj;
+}
+
+bool keepsHighDetail(PlayLayer* pl) {
+    return g_highDetail.keeping && g_highDetail.layer == pl;
+}
+
+void keepHighDetailOut(PlayLayer* pl) {
+    if (!keepsHighDetail(pl) || g_highDetail.ready) return;
+    auto& h = g_highDetail;
+    int high = 0;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) high += obj->m_isHighDetail;
+    // A full entry's objects only if the game made each one it was asked to (none came back: a mod or the game left
+    // some out all the same; in a full entry of the levels tried it makes every one). Without any high detail object
+    // made, it's an entry in that mode as in 1.0.0: its own folder, the objects numbered as the game gave them. With
+    // some, the objects are neither: SPs off.
+    bool full = h.made > 0 && h.notMade == 0;
+    if (!full) {
+        h.keeping = false;
+        h.failed = high > 0;
+        log::warn("High detail objects in Low Detail Mode: the game made {} of the level's objects that way, {} of them not "
+            "made, {} high detail ones there; {}", h.made, h.notMade, high,
+            h.failed ? "SPs off in this entry" : "the mode's own SPs, as in 1.0.0");
+        if (!h.failed) return;
+    }
+    // Out of play either way: SPs off, the entry is as in that mode.
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (!obj->m_isHighDetail) continue;
+        pl->removeObjectFromSection(obj);
+        h.out.insert(obj);
+    }
+    // From now on every high detail object of the layer is out (the game makes none after the level's own).
+    h.ready = true;
+    g_keptOutLayers.push_back(pl);
+    log::info("High detail objects made in Low Detail Mode and kept out of play: {} ({} objects made from the level's "
+        "string that way)", h.out.size(), h.made);
+}
+
+// Called for each object the game moves, each frame: the object's own flag first. A layer is forgotten as it goes
+// (layerGone()): an editor made later at its address isn't taken for it.
+bool keptOut(GJBaseGameLayer* layer, GameObject* obj) {
+    if (!obj || !obj->m_isHighDetail) return false;
+    for (auto kept : g_keptOutLayers) {
+        if (kept != layer) continue;
+#ifdef SPC_SMOKE
+        if (layer != static_cast<GJBaseGameLayer*>(g_highDetail.layer)) g_keptOutBehind++;
+#endif
+        return true;
+    }
+    return false;
+}
+
+bool keepingOut() {
+    return !g_keptOutLayers.empty();
+}
+
+bool highDetailFailed(PlayLayer* pl) {
+    return pl && ((g_highDetail.failed && g_highDetail.layer == pl) || g_highDetailCut == pl);
+}
+
+void layerGone(PlayLayer* pl) {
+    if (g_highDetail.layer == pl) g_highDetail = {};
+    if (g_highDetailCut == pl) g_highDetailCut = nullptr;
+    if (std::erase(g_keptOutLayers, static_cast<GJBaseGameLayer*>(pl)) > 0) {
+#ifdef SPC_SMOKE
+        log::info("Smoke test: KEPT OUT: a layer with its high detail objects out gone; {} kept out behind a newer one",
+            g_keptOutBehind);
+        g_keptOutBehind = 0;
+#endif
+    }
+}
 
 void beforeCreatingObjects(PlayLayer* pl) {
     // A level left while it was making its objects, with the foreign counter on.
     if (g_loading.foreign) g_foreignNext = idCounter();
     idCounter() = FIRST_OBJECT_ID;
     g_offBecause = Notice::None;
+    // Set at the layer's init (wantsHighDetail()); a layer made some other way makes them as the game has it.
+    if (g_highDetail.layer != pl) {
+        g_highDetail = {};
+        g_highDetail.layer = pl;
+    }
+    g_full = {};
     g_loading = {};
     g_loading.layer = pl;
     g_loading.on = true;
@@ -1596,6 +2257,45 @@ void objectsMade(PlayLayer* pl) {
     }
 }
 
+void matchFullLevel(PlayLayer* pl) {
+    g_full = {};
+#ifdef SPC_SMOKE
+    if (g_fullMatchOff) {
+        // As before 1.1.0: Low Detail Mode's own folder, SPs off with objects left out.
+        g_full.tried = true;
+        g_full.error = "off (smoke test)";
+        return;
+    }
+#endif
+    // Low Detail Mode with the high detail objects made too (keepsHighDetail()) has a full entry's objects.
+    bool low = pl->m_lowDetailMode && !keepsHighDetail(pl);
+    bool other = firstObjectOutOfOrder(pl) >= 0;
+    if (!low && !other) return;
+    g_full.tried = true;
+    // Without them, the entry in that mode is as it was before 1.1.0: the objects' IDs as the game gives them, the
+    // mode's own folder. Checkpoints keep some IDs as plain numbers, which can't be moved over to a full entry's.
+    // With another mod's set of objects as well (Layout Mode on a level with SPs of that mode apart), that set's own.
+    if (low && !other) {
+        g_full.error = "Low Detail Mode without the high detail objects: its own SPs";
+        log::info("Objects numbered as the game has them: {}", g_full.error);
+        return;
+    }
+    // Another mod's set of objects (Eclipse's Layout Mode leaves triggers out, makes some objects of its own): their IDs
+    // as the game gave them, the same in each entry like this one. Not numbered as a full entry's: the game keeps them
+    // in more than it can be told about from making them on, and checkpoints with both numberings crash it. The SPs
+    // placed with that set go with it: a folder of their own, by the objects' IDs and kinds.
+    uint64_t set = FNV_OFFSET;
+    int count = 0;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (obj->m_uniqueID >= FOREIGN_FIRST_ID) continue;
+        int pair[2] = {obj->m_uniqueID, obj->m_objectID};
+        set = hashBytes(pair, sizeof(pair), set);
+        count++;
+    }
+    g_full.set = fmt::format("-set-{:08x}", static_cast<uint32_t>(set ^ (set >> 32)));
+    log::info("Objects of another mod's set, as the game numbered them: {}; their SPs: {}", count, g_full.set);
+}
+
 text::Msg offMsg() {
     switch (g_offBecause) {
         case Notice::OutOfOrder: return text::Msg::OutOfOrder;
@@ -1611,14 +2311,25 @@ Loaded load(PlayLayer* pl) {
     g_openKey.clear();
     g_offBecause = Notice::None;
     showHidden();
-    auto plainKey = levelKey(pl);
-    if (plainKey.empty()) return out;
-    auto key = lowDetail(pl) ? plainKey + std::string(LOW_DETAIL_SUFFIX) : plainKey;
+    // Some high detail objects made, some left out (keepHighDetailOut()): neither a full entry's objects nor that mode's.
+    if (highDetailFailed(pl)) {
+        log::error("SPs of this level can't be saved: some of its high detail objects weren't made");
+        out.notice = g_offBecause = Notice::OutOfOrder;
+        return out;
+    }
+    auto levelKeyOnly = levelKey(pl);
+    if (levelKeyOnly.empty()) return out;
+    // SPs go with the set of objects the entry has: a full entry's (in Low Detail Mode too, with its high detail
+    // objects made: keepsHighDetail()), or another mod's (matchFullLevel()), whose SPs have a folder of their own (and
+    // a stamp). In Low Detail Mode without them, that mode's own folder, as before 1.1.0.
+    auto plainKey = levelKeyOnly + g_full.set;
+    auto key = !fullNumbering() && lowDetail(pl) ? plainKey + std::string(LOW_DETAIL_SUFFIX) : plainKey;
     g_openKey = key;
     // The game's anticheat spike (a spike at 0,105) comes after the level's objects with the ID of its place, as they
     // have theirs (2.2091; 2.2081 gave it one past). Not changed here: the game has found objects by their IDs since
-    // it made them.
-    int bad = firstObjectOutOfOrder(pl);
+    // it made them. Numbered as a full entry's (matchFullLevel()), some places have no object.
+    // Another mod's set of objects is as the game numbered it, in a folder of its own (matchFullLevel()).
+    int bad = fullMapped() || !g_full.set.empty() ? -1 : firstObjectOutOfOrder(pl);
     if (bad >= 0) {
         log::error("SPs of {} can't be saved: object {} has unique ID {}, expected {}", key, bad,
             static_cast<GameObject*>(pl->m_objects->objectAtIndex(bad))->m_uniqueID, FIRST_OBJECT_ID + bad);
@@ -1630,12 +2341,12 @@ Loaded load(PlayLayer* pl) {
     auto dir = root / key;
     auto info = identity(pl);
     std::error_code noFolder;
-    if (key.starts_with("editor-") && !std::filesystem::exists(dir / "level.json", noFolder) &&
-        !findOwnLevel2081(root, key, info, printsOf(pl))) {
+    if (key.starts_with("editor-") && g_full.set.empty() && !std::filesystem::exists(dir / "level.json", noFolder) &&
+        !findOwnLevel2081(root, key, info, levelPrints(pl))) {
         out.notice = g_offBecause = Notice::CantMoveAside;
         return out;
     }
-    if (!moveLowDetailSPs(pl, root, plainKey, info)) {
+    if (!fullNumbering() && !moveLowDetailSPs(pl, root, plainKey, info)) {
         out.notice = g_offBecause = Notice::CantMoveLowDetail;
         return out;
     }
@@ -1644,6 +2355,15 @@ Loaded load(PlayLayer* pl) {
     std::filesystem::path oldVersion;  // the SPs of another version of the level, set aside in it
     if (std::filesystem::exists(infoPath, ec)) {
         auto saved = disk::readJson(infoPath);
+        if (saved.isOk() && !sameLevel(saved.unwrap(), info) && sameString(saved.unwrap(), info) &&
+            objectsIn(info) < objectsIn(saved.unwrap())) {
+            // The level as when the folder was stamped, with fewer objects: not an update, something in this entry
+            // left some out (a mod). Neither its SPs nor its stamp are this entry's: nothing written, SPs off here.
+            log::error("SPs of {} were made for {}, this entry of the same level has {}: SPs off, nothing moved", key,
+                saved.unwrap().dump(0), info.dump(0));
+            out.notice = g_offBecause = Notice::OutOfOrder;
+            return out;
+        }
         if ((saved.isErr() || !sameLevel(saved.unwrap(), info)) && !hasSPFiles(dir)) {
             // Played before without SPs: nothing to keep, the folder is this version's now.
             auto res = disk::writeStringSafe(infoPath, info.dump());
@@ -1656,7 +2376,9 @@ Loaded load(PlayLayer* pl) {
             log::info("{} changed since it was last played, it had no SPs", key);
         }
         else if (saved.isErr() || !sameLevel(saved.unwrap(), info)) {
-            // Another version of the level (or of the game): keep its SPs aside.
+            // Another version of the level (or of the game): keep its SPs aside. Or the same level with more objects
+            // than when stamped (the stamp of an entry that had some left out): moved over to the full one's numbers
+            // the same way, the originals kept among the versions.
             auto aside = asideName(dir, OLD);
             std::filesystem::rename(dir, aside, ec);
             log::warn("SPs of {} were made for {}, this is {}: moved to {} ({})", key,
@@ -1669,6 +2391,17 @@ Loaded load(PlayLayer* pl) {
             }
             out.notice = Notice::LevelChanged;
             oldVersion = aside;
+        }
+        else if (saved.isOk() && info.contains("string") &&
+                 (!saved.unwrap().contains("string") || saved.unwrap()["string"] != info["string"])) {
+            // The same level, written down with its string from now on (a level.json of 1.0.0 hasn't it); the rest of
+            // the file as it was.
+            auto written = saved.unwrap();
+            written["string"] = info["string"];
+            if (auto res = disk::writeStringSafe(infoPath, written.dump()); res.isErr()) {
+                log::error("Can't write {}: {}", infoPath, res.unwrapErr());
+            }
+            else log::info("{}: the level's string written down in its level.json", key);
         }
     }
     std::filesystem::create_directories(dir, ec);
@@ -1687,7 +2420,7 @@ Loaded load(PlayLayer* pl) {
     g_level.plainKey = plainKey;
     g_level.name = pl->m_level->m_levelName;
     g_level.info = info;
-    g_level.prints = printsOf(pl);
+    g_level.prints = levelPrints(pl);
     g_level.printsKept = false;
 
     if (!oldVersion.empty()) {
@@ -1721,6 +2454,9 @@ Loaded load(PlayLayer* pl) {
          it.increment(ec)) {
         files.push_back(it->path());
     }
+    // Objects of a full entry this one hasn't (matchFullLevel()).
+    std::optional<MissingObjects> missing;
+    missing.emplace(pl);
     for (auto const& path : files) {
         if (path.extension() == ".tmp") {
             std::filesystem::remove(path, ec);  // left by a crash while saving
@@ -1732,6 +2468,13 @@ Loaded load(PlayLayer* pl) {
         std::string error;
         ReadError kind;
         auto sp = readSP(path, id, error, kind);
+        if (int left = 0; sp && !missing->playable(*sp, path, left)) {
+            // Its file stays as it is: a full entry loads it.
+            log::warn("SP file {} of {} not loaded in this entry: {} references to objects it hasn't, besides their "
+                "states", path.filename(), key, left);
+            out.leftOut++;
+            continue;
+        }
         if (!sp) {
             failed++;
             // In the folder of an update there are only the SPs moved over: one more not moved.
@@ -1747,6 +2490,7 @@ Loaded load(PlayLayer* pl) {
         }
         out.sps.push_back(sp);
     }
+    missing.reset();
     std::sort(out.sps.begin(), out.sps.end(), [](auto const& a, auto const& b) { return a->x < b->x; });
     readNames(out.sps);
     if (!out.sps.empty()) keepPrints();
@@ -1758,14 +2502,22 @@ Loaded load(PlayLayer* pl) {
         sortPercents(out.notMoved);
     }
     // After an update, those that didn't load are among the ones not moved over.
-    if (failed > 0 && !out.movedOver) out.notice = Notice::Failed;
+    if (out.leftOut > 0 && out.notice == Notice::None) out.notice = Notice::ObjectsLeftOut;
+    else if (failed > 0 && !out.movedOver) out.notice = Notice::Failed;
     else if (!out.sps.empty() && out.notice == Notice::None) out.notice = Notice::Loaded;
-    else if (out.sps.empty() && out.notice == Notice::None && pl->m_level->m_lowDetailMode) {
-        // The player's SPs may be in the other mode's folder.
-        bool low = lowDetail(pl);
-        if (hasSPFiles(root / (low ? plainKey : plainKey + std::string(LOW_DETAIL_SUFFIX)))) {
-            out.notice = low ? Notice::SPsWithoutLowDetail : Notice::SPsWithLowDetail;
+    else if (out.sps.empty() && out.notice == Notice::None) {
+        // The player's SPs may be in another folder of the level: Low Detail Mode's own (lowDetailSPsIn()), a full
+        // entry's, another mod's set of objects'.
+        if (key != plainKey) {
+            if (hasSPFiles(root / plainKey)) out.notice = Notice::SPsWithoutLowDetail;
         }
+        else if (!g_full.set.empty()) {
+            if (hasSPFiles(root / levelKeyOnly)) out.notice = Notice::SPsWithoutOtherMod;
+        }
+        else if (pl->m_level->m_lowDetailMode && hasSPFiles(root / (plainKey + std::string(LOW_DETAIL_SUFFIX)))) {
+            out.notice = Notice::SPsWithLowDetail;
+        }
+        else if (otherSetSPs(root, plainKey)) out.notice = Notice::SPsWithOtherMod;
     }
     return out;
 }
@@ -1797,9 +2549,11 @@ GameObject* createKeepingIds(int key) {
 
 std::vector<float> peekPositions(PlayLayer* pl) {
     std::vector<float> out;
-    auto plainKey = levelKey(pl);
-    if (plainKey.empty()) return out;
-    auto key = lowDetail(pl) ? plainKey + std::string(LOW_DETAIL_SUFFIX) : plainKey;
+    // The folder load() takes: the level's, or Low Detail Mode's own if this entry hasn't made the high detail objects
+    // too. Another mod's set of objects isn't known yet (matchFullLevel()): its SPs' objects come with them.
+    auto key = levelKey(pl);
+    if (key.empty() || highDetailFailed(pl) || firstObjectOutOfOrder(pl) >= 0) return out;
+    if (lowDetail(pl) && !keepsHighDetail(pl)) key += LOW_DETAIL_SUFFIX;
     auto dir = disk::saveDir() / g_root / key;
     std::error_code ec;
     for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator();
@@ -1873,8 +2627,23 @@ void unhide(PlayLayer* pl) {
 void saveNames(std::vector<std::shared_ptr<StartPoint>> const& sps) {
     if (g_level.dir.empty()) return;
     auto names = matjson::Value::object();
+    std::set<int> given;
     for (auto const& sp : sps) {
+        given.insert(sp->id);
         if (!sp->name.empty()) names[fmt::to_string(sp->id)] = sp->name;
+    }
+    // The names of the folder's other SP files stay: SPs this entry hasn't loaded (another mod left out objects they
+    // need). Those of files gone go.
+    if (auto old = disk::readJson(namesPath()); old.isOk() && old.unwrap().isObject()) {
+        for (auto const& value : old.unwrap()) {
+            auto key = value.getKey();
+            if (!key || !value.isString()) continue;
+            int id = 0;
+            auto [end, err] = std::from_chars(key->data(), key->data() + key->size(), id);
+            if (err != std::errc() || end != key->data() + key->size() || id <= 0 || given.contains(id)) continue;
+            std::error_code ec;
+            if (std::filesystem::exists(spPath(id), ec)) names[*key] = value;
+        }
     }
     auto res = disk::writeStringSafe(namesPath(), names.dump());
     if (res.isErr()) log::error("Can't write {}: {}", namesPath(), res.unwrapErr());
@@ -1997,8 +2766,12 @@ uint64_t contentOf(StartPoint const& sp) {
     return body.empty() ? 0 : contentHash(body);
 }
 
-std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files, int& nextId) {
+std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files, int& nextId, int& leftOut) {
     std::vector<std::shared_ptr<StartPoint>> added;
+    leftOut = 0;
+    // As load() has it: one that needs objects this entry hasn't isn't played in it.
+    std::optional<MissingObjects> missing;
+    if (auto pl = PlayLayer::get()) missing.emplace(pl);
     for (auto bytes : files) {
         if (g_level.dir.empty()) {
             added.push_back(nullptr);
@@ -2019,6 +2792,11 @@ std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files,
         } else {
             ReadError kind;
             sp = readSP(temp, id, error, kind);
+            if (int left = 0; sp && missing && !missing->playable(*sp, temp, left)) {
+                error = fmt::format("{} references to objects this entry hasn't, besides their states", left);
+                sp = nullptr;
+                leftOut++;
+            }
             if (sp) {
                 std::filesystem::rename(temp, path, ec);
                 if (ec) {
@@ -2473,6 +3251,7 @@ std::vector<StoredLevel> storedLevels() {
     for (auto& [key, level] : byKey) {
         level.dir = root / std::filesystem::path(std::u8string(key.begin(), key.end()));
         level.lowDetail = key.ends_with(LOW_DETAIL_SUFFIX);
+        level.otherMod = key.find("-set-") != std::string::npos;
         level.open = isOpenLevel(key, level.dir);
         auto info = disk::readJson(level.dir / "level.json");
         std::error_code ec2;
@@ -2524,5 +3303,104 @@ bool removeStoredVersion(StoredLevel const& level, Version const& version) {
     if (isStoredFolder(level.dir, level.key, false) && !isOpenLevel(level.key, level.dir)) removeIfNothingKept(level.dir);
     return true;
 }
+
+#ifdef SPC_SMOKE
+void checkFullPlaces(PlayLayer* pl, std::string_view tag) {
+    auto start = std::chrono::steady_clock::now();
+    auto objects = stringObjects(pl->m_level);
+    if (!objects) return log::info("Smoke test: FULL {}: the level's string can't be read", tag);
+    auto full = fullPlaces(pl, *objects);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!full.error.empty()) return log::info("Smoke test: FULL {}: not mapped: {} ({:.1f} ms)", tag, full.error, ms);
+    log::info("Smoke test: FULL {}: {} objects of this entry, {} of a full one, {} missing, {} extra; the same places as now: {}; "
+        "{:.1f} ms", tag, full.objects.size(), full.count, full.missing.size(), full.extra, full.identity(), ms);
+    std::string csv = "index,uid,oid,full,print\n";
+    for (size_t i = 0; i < full.objects.size(); i++) {
+        auto obj = full.objects[i];
+        csv += fmt::format("{},{},{},{},{:016x}\n", i, obj->m_uniqueID, obj->m_objectID, full.place[i], printOf(obj, true));
+    }
+    auto path = disk::saveDir() / fmt::format("smoke-full-{}.csv", tag);
+    if (auto res = disk::writeStringSafe(path, csv); res.isErr()) log::error("Smoke test: FULL {}: {}", tag, res.unwrapErr());
+}
+
+void checkStringObjects(PlayLayer* pl, std::string_view tag) {
+    auto start = std::chrono::steady_clock::now();
+    auto objects = stringObjects(pl->m_level);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!objects) return log::info("Smoke test: STRING {}: the level's string can't be read", tag);
+    // What the game would make of the string: no high detail objects in Low Detail Mode.
+    bool low = pl->m_lowDetailMode;
+    std::vector<StringObject const*> made;
+    int high = 0;
+    for (auto const& o : *objects) {
+        high += o.highDetail;
+        if (!(low && o.highDetail)) made.push_back(&o);
+    }
+    // The level's objects the level made: not the anticheat spike, not the mod's.
+    std::vector<GameObject*> level;
+    for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+        if (obj == pl->m_anticheatSpike || obj->m_uniqueID >= FIRST_SP_OBJECT_ID) continue;
+        level.push_back(obj);
+    }
+    auto describe = [](PrintFields const& f) {
+        return fmt::format("{} at {},{} rot {},{} scale {},{} flip {},{} groups [{}]", f.id, f.x, f.y, f.rotationX, f.rotationY,
+            f.scaleX, f.scaleY, f.flipX, f.flipY, fmt::join(f.groups, "."));
+    };
+    size_t equal = 0;
+    int shown = 0;
+    for (size_t i = 0; i < std::min(made.size(), level.size()); i++) {
+        auto f = fieldsOf(level[i]);
+        if (printOf(f, true) == printOf(made[i]->fields, true)) {
+            equal++;
+            continue;
+        }
+        if (shown++ < 8) {
+            log::info("Smoke test: STRING {}: place {}: string {} | level {}", tag, i, describe(made[i]->fields), describe(f));
+        }
+    }
+    // Wherever they are.
+    std::unordered_map<uint64_t, int> left;
+    for (auto o : made) left[printOf(o->fields, true)]++;
+    size_t found = 0;
+    for (auto obj : level) {
+        if (left[printOf(obj, true)]-- > 0) found++;
+    }
+    // Along both in order: the level's objects that aren't the string's next one, by their ID and the ID of the
+    // string's object before them.
+    std::map<std::pair<int, int>, int> extra;
+    size_t j = 0, inOrder = 0;
+    int before = 0;
+    for (auto obj : level) {
+        if (j < made.size() && printOf(obj, true) == printOf(made[j]->fields, true)) {
+            before = made[j++]->fields.id;
+            inOrder++;
+            continue;
+        }
+        extra[{obj->m_objectID, before}]++;
+    }
+    // Those of the string the level has no object like, and the level's (not of the kinds above) the string has none.
+    std::unordered_map<uint64_t, int> inLevel;
+    for (auto obj : level) inLevel[printOf(obj, true)]++;
+    int shownString = 0, shownLevel = 0;
+    for (auto o : made) {
+        if (inLevel[printOf(o->fields, true)]-- > 0 || shownString++ >= 6) continue;
+        log::info("Smoke test: STRING {}: not in the level: {}", tag, describe(o->fields));
+    }
+    std::unordered_map<uint64_t, int> inString;
+    for (auto o : made) inString[printOf(o->fields, true)]++;
+    for (auto obj : level) {
+        int id = obj->m_objectID;
+        if (inString[printOf(obj, true)]-- > 0 || id == 0 || id == 37 || id == 38 || id == 749 || shownLevel++ >= 6) continue;
+        log::info("Smoke test: STRING {}: not in the string: {}", tag, describe(fieldsOf(obj)));
+    }
+    std::vector<std::string> kinds;
+    for (auto const& [k, n] : extra) kinds.push_back(fmt::format("{} after {}: {}", k.first, k.second, n));
+    log::info("Smoke test: STRING {}: in order {} of the string's {}, {} left; the level's others: {}", tag, inOrder, made.size(),
+        made.size() - j, fmt::join(kinds, "; "));
+    log::info("Smoke test: STRING {}: {} objects in the string ({} high detail), {} the game would make (Low Detail Mode {}), "
+        "{} the level made; {} the same in place, {} found anywhere; read in {:.1f} ms", tag, objects->size(), high, made.size(),
+        low, level.size(), equal, found, ms);
+}
+#endif
 
 }

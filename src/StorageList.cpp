@@ -26,6 +26,13 @@ std::string reason(storage::Version const& v) {
     return versionReason(v.why);
 }
 
+// A level's name, with the entries its SPs are for if not every one.
+std::string titleOf(storage::StoredLevel const& l) {
+    if (l.lowDetail) return fmt::format("{} (LDM)", l.name);
+    if (l.otherMod) return fmt::format("{} ({})", l.name, str(Msg::OtherModLabel));
+    return l.name;
+}
+
 // What both lists have: rows with a checkbox, nothing picked to begin with, rebuilt (once on top) after
 // deleting; deleting asks for a second click.
 class PickList : public Popup {
@@ -189,7 +196,7 @@ protected:
         m_level = std::move(level);
         m_changed = std::move(changed);
         if (!this->reload()) return false;
-        if (!this->initList(m_level.lowDetail ? fmt::format("{} (LDM)", m_level.name) : m_level.name)) return false;
+        if (!this->initList(titleOf(m_level))) return false;
         this->addButton(str(Msg::SelectAll), "storage-level-select-all"_spr, [this](auto) { this->onSelectAll(); });
         this->addButton(str(Msg::DeletePicked), "storage-level-delete-picked"_spr, [this](auto) { this->onDelete(false); });
         this->addButton(str(Msg::DeleteEntirely), "storage-level-delete-entirely"_spr, [this](auto) { this->onDelete(true); },
@@ -345,7 +352,7 @@ protected:
             auto note = text::format(Msg::StorageLevelInfo, text::size(l.bytes()), l.sps, l.versions.size());
             if (l.open) note = fmt::format("{}, {}", note, str(Msg::StorageOpenLevel));
             rows.push_back(this->row(m_picked.contains(key), true, [this, key](bool on) { this->pick(key, on); },
-                l.lowDetail ? fmt::format("{} (LDM)", l.name) : l.name, note, NOTE_COLOR, open,
+                titleOf(l), note, NOTE_COLOR, open,
                 fmt::format("{}/storage-pick-{}", Mod::get()->getID(), i)));
         }
         this->setRows(rows, str(Msg::StorageEmpty));

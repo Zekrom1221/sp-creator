@@ -9,6 +9,8 @@
 #include <Geode/modify/AppDelegate.hpp>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/GJEffectManager.hpp>
+#include <Geode/modify/GameObject.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/cocos/support/zip_support/ZipUtils.h>
@@ -198,6 +200,10 @@ struct SmokeTest {
     // players in the level, two player objects each, made between the level's first two batches of objects.
     // "foreign_counter": false (or "foreign_counter:off"): they take IDs from the level's (storage::foreignCounter).
     int foreignPlayers = 0;
+    // What GameObject::objectFromVector does, past the mod's own hook (SPCSmokeObjectProbe): "ofv:off" as asked,
+    // "ofv:low" high detail objects left out all the same (as if the game or a mod kept that mode), "ofv:drop" every
+    // second high detail object made comes back as none (some left out).
+    std::string objectsMode = "off";
     // Of the level being entered (from 0 again once it's in, or left): frames between its batches, the player
     // objects made in them. Not by the PlayLayer's address: the next one often gets the same.
     int betweenBatches = 0;
@@ -252,6 +258,18 @@ void sendKey(enumKeyCodes key, bool down) {
 }
 
 SmokeTest g_smoke;
+
+// What the game asked of GameObject::objectFromVector for the level layer being made (SPCSmokeObjectProbe).
+struct ObjectsAsked {
+    PlayLayer* layer = nullptr;
+    int calls = 0;
+    int low = 0;           // asked to leave high detail objects out (Low Detail Mode)
+    int none = 0;          // no object made
+    int high = 0;          // high detail objects made
+    int highAskedLow = 0;  // of those, dropped ("ofv:drop")
+    int beforeInit = 0;    // calls before the layer's init returned
+    bool initDone = false;
+} g_objectsAsked;
 
 void nextAction();
 
@@ -1807,6 +1825,64 @@ void smokeEnter(GJGameLevel* level) {
     });
 }
 
+// Straight from this level into `level`, as a mod switching levels does: the new layer's init runs while this one
+// is still on the screen, playing as it fades out, and goes once the fade is over.
+void smokeSwitch(GJGameLevel* level) {
+    auto& t = g_smoke;
+    t.reentering = true;
+    t.wait = SmokeTest::Wait::None;
+    t.stepsLeft = -1;
+    t.placeAtX.clear();
+    t.placed = 0;
+    t.level = level;
+    t.betweenBatches = t.foreignMade = 0;
+    log::info("Smoke test: switching to \"{}\" straight from the level", level->m_levelName);
+    CCDirector::get()->replaceScene(CCTransitionFade::create(1.f, PlayLayer::scene(level, false)));
+}
+
+// Out of the level, and into `level` the way a player goes into an online level: its page, then Play. The game makes
+// the level's objects in the frames after the layer's init then (the page shows a loading circle), not in it as with
+// PlayLayer::scene (smokeEnter). The script goes on once in the level.
+// `back`: back out of the page a few frames after Play, while the level makes its objects, then in by the page again.
+void smokeEnterPage(GJGameLevel* level, bool back = false) {
+    auto& t = g_smoke;
+    t.reentering = true;
+    t.wait = SmokeTest::Wait::None;
+    t.stepsLeft = -1;
+    t.placeAtX.clear();
+    t.placed = 0;
+    t.level = level;
+    if (auto pl = PlayLayer::get()) pl->onQuit();
+    afterFrames(150, [back] {
+        log::info("Smoke test: entering \"{}\" by its page", g_smoke.level->m_levelName);
+        CCDirector::get()->replaceScene(LevelInfoLayer::scene(g_smoke.level, false));
+        afterFrames(60, [back] {
+            Ref<LevelInfoLayer> page = CCScene::get() ? CCScene::get()->getChildByType<LevelInfoLayer>(0) : nullptr;
+            if (!page) {
+                log::error("Smoke test: PAGE: no level page");
+                return finishSmokeTest();
+            }
+            CCObject* button = page;
+            if (page->m_playBtnMenu && page->m_playBtnMenu->getChildrenCount() > 0) {
+                button = page->m_playBtnMenu->getChildren()->objectAtIndex(0);
+            }
+            log::info("Smoke test: PAGE: Play");
+            page->onPlay(button);
+            if (!back) return;
+            afterFrames(5, [page] {
+                log::info("Smoke test: PAGE BACK: the level {} (objects so far: {}), back", PlayLayer::get() ? "loading" : "not there",
+                    PlayLayer::get() && PlayLayer::get()->m_objects ? PlayLayer::get()->m_objects->count() : 0);
+                page->onBack(nullptr);
+                afterFrames(150, [] {
+                    log::info("Smoke test: PAGE BACK: after it, the level {}; its Low Detail Mode {} (has it {})",
+                        PlayLayer::get() ? "still there" : "gone", g_smoke.level->m_lowDetailModeToggled, g_smoke.level->m_lowDetailMode);
+                    smokeEnterPage(g_smoke.level);
+                });
+            });
+        });
+    });
+}
+
 // Out of the level into the editor, and back the way its Save and Play goes: the editor writes the level's
 // string anew. `edit`: one object moved first, a change to the level.
 void smokeResave(bool edit) {
@@ -2177,6 +2253,49 @@ void nextAction() {
             return next();
         }
         return smokeEnter(level);
+    }
+    // "switch:<id>": straight from this level into that one (smokeSwitch).
+    if (op == "switch") {
+        auto level = smokeLevel(rest);
+        if (!level || std::string(level->m_levelString).empty()) {
+            log::error("Smoke test: level {} is not there", rest);
+            return next();
+        }
+        return smokeSwitch(level);
+    }
+    // "page:<id>": into a saved online level by its page and Play, as a player goes (smokeEnterPage).
+    // "page_back:<id>": the same, backing out of the page while the level loads first.
+    if (op == "page" || op == "page_back") {
+        auto level = smokeLevel(rest);
+        if (!level || std::string(level->m_levelString).empty() || level->m_levelID.value() < 100) {
+            log::error("Smoke test: PAGE: {} is not a saved online level", rest);
+            return next();
+        }
+        return smokeEnterPage(level, op == "page_back");
+    }
+    if (op == "ofv") {
+        t.objectsMode = rest;
+        log::info("Smoke test: OFV {}", rest);
+        return next();
+    }
+    // "uids:<tag>": the layer's objects as numbered (unique ID, object ID, start position), hashed in their order: two
+    // entries with the same objects, numbered the same, give the same hash.
+    if (op == "uids") {
+        uint64_t hash = 1469598103934665603ull;
+        auto mix = [&hash](void const* data, size_t size) {
+            auto bytes = static_cast<uint8_t const*>(data);
+            for (size_t i = 0; i < size; i++) hash = (hash ^ bytes[i]) * 1099511628211ull;
+        };
+        int high = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            int ids[2] = {obj->m_uniqueID, obj->m_objectID};
+            float at[2] = {obj->m_startPosition.x, obj->m_startPosition.y};
+            mix(ids, sizeof(ids));
+            mix(at, sizeof(at));
+            high += obj->m_isHighDetail;
+        }
+        log::info("Smoke test: UIDS {}: {} objects, {} high detail, hash {:016x}", rest, pl->m_objects->count(), high, hash);
+        return next();
     }
     if (op == "root") {
         t.storageRoot = rest;
@@ -2836,6 +2955,15 @@ void nextAction() {
         log::info("Smoke test: CLICK {} in the next attempt from an SP", t.click.press ? fmt::format("at {:+}", t.click.offset) : "none");
         return next();
     }
+    if (op == "fullmatch") {
+        storage::fullMatch(rest != "off");
+        log::info("Smoke test: FULLMATCH {}", rest);
+        return next();
+    }
+    if (op == "hdcheck") {
+        storage::checkHighDetail(pl, rest);
+        return next();
+    }
     if (op == "foreign") {
         t.foreignPlayers = arg(0, 0);
         log::info("Smoke test: FOREIGN: {} other players in the levels entered from here on", t.foreignPlayers);
@@ -2881,7 +3009,87 @@ void nextAction() {
         return next();
     }
     // The level's objects of the given IDs between two x ("objects:200,201,202,203,1334:0:3000"): where, groups,
-    // hidden or not; startposes with their settings; the level's own start settings.
+    // "idmap:<tag>": every object of m_objects as "place,unique ID,object ID,x,y,start x,start y,print" in
+    // smoke-idmap-<tag>.csv (the mod's save dir): how another mod's options change the objects and their IDs. The
+    // print: what the mod's prints take of an object (storage printOf with rotation), hashed the same way here.
+    if (op == "idmap") {
+        std::string out = "place,uid,oid,x,y,sx,sy,print\n";
+        unsigned int i = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            uint64_t h = 1469598103934665603ull;
+            auto add = [&h](auto const& value) {
+                auto bytes = reinterpret_cast<unsigned char const*>(&value);
+                for (size_t k = 0; k < sizeof(value); k++) h = (h ^ bytes[k]) * 1099511628211ull;
+            };
+            add(obj->m_objectID);
+            add(obj->m_startPosition.x);
+            add(obj->m_startPosition.y);
+            add(obj->m_startRotationX);
+            add(obj->m_startRotationY);
+            add(obj->m_startScaleX);
+            add(obj->m_startScaleY);
+            add(obj->m_startFlipX);
+            add(obj->m_startFlipY);
+            if (obj->m_groups) {
+                for (int g = 0; g < obj->m_groupCount && g < static_cast<int>(obj->m_groups->size()); g++) add((*obj->m_groups)[g]);
+            }
+            out += fmt::format("{},{},{},{:.1f},{:.1f},{:.1f},{:.1f},{:016x}\n", i++, obj->m_uniqueID, obj->m_objectID,
+                obj->getPositionX(), obj->getPositionY(), obj->m_startPosition.x, obj->m_startPosition.y, h);
+        }
+        auto path = disk::saveDir() / fmt::format("smoke-idmap-{}.csv", rest);
+        if (auto res = disk::writeStringSafe(path, out); res.isErr()) log::error("Smoke test: IDMAP {}: {}", rest, res.unwrapErr());
+        else log::info("Smoke test: IDMAP {}: {} objects", rest, i);
+        return next();
+    }
+    // "level_ldm:<level>,<toggled 0/1>,<has it 0/1>": the level's Low Detail Mode flags set before entering it, as
+    // Eclipse's Auto LDM sets the toggle on the level page (the test enters without that page).
+    if (op == "level_ldm") {
+        auto parts = utils::string::split(std::string(rest), ",");
+        auto level = parts.size() == 3 ? smokeLevel(parts[0]) : nullptr;
+        if (!level) {
+            log::error("Smoke test: LEVEL_LDM: no level in {}", rest);
+            return next();
+        }
+        level->m_lowDetailModeToggled = parts[1] == "1";
+        level->m_lowDetailMode = parts[2] == "1";
+        log::info("Smoke test: LEVEL_LDM {}: toggled {}, has it {}", parts[0], level->m_lowDetailModeToggled, level->m_lowDetailMode);
+        return next();
+    }
+    if (op == "string") {
+        storage::checkStringObjects(pl, rest);
+        return next();
+    }
+    // "strfind:<id>,<x>,<y>": the level string's objects of that ID within a unit of that start position, as written.
+    if (op == "strfind") {
+        auto want = utils::string::split(std::string(rest), ",");
+        if (want.size() != 3) return next();
+        float x = utils::numFromString<float>(want[1]).unwrapOr(0.f), y = utils::numFromString<float>(want[2]).unwrapOr(0.f);
+        auto raw = std::string(ZipUtils::decompressString(pl->m_level->m_levelString, false, 0));
+        auto parts = utils::string::split(raw, ";");
+        for (size_t i = 1; i < parts.size(); i++) {
+            auto fields = utils::string::split(parts[i], ",");
+            bool id = false, nearX = false, nearY = false;
+            for (size_t k = 0; k + 1 < fields.size(); k += 2) {
+                if (fields[k] == "1") id = fields[k + 1] == want[0];
+                if (fields[k] == "2") nearX = std::abs(utils::numFromString<float>(fields[k + 1]).unwrapOr(NAN) - x) < 1.f;
+                if (fields[k] == "3") nearY = std::abs(utils::numFromString<float>(fields[k + 1]).unwrapOr(NAN) + 90.f - y) < 1.f;
+            }
+            if (id && nearX && nearY) log::info("Smoke test: STRFIND {}: object {}: {}", rest, i - 1, parts[i]);
+        }
+        return next();
+    }
+    if (op == "fullmap") {
+        storage::checkFullPlaces(pl, rest);
+        return next();
+    }
+    // "ldm:<tag>": Low Detail Mode as the layer and the level have it, and the objects the level made.
+    if (op == "ldm") {
+        int high = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) high += obj->m_isHighDetail;
+        log::info("Smoke test: LDM {}: layer {}, level has it {}, level toggled {}; {} objects, {} high detail", rest,
+            pl->m_lowDetailMode, pl->m_level->m_lowDetailMode, pl->m_level->m_lowDetailModeToggled, pl->m_objects->count(), high);
+        return next();
+    }
     if (op == "objects") {
         std::set<int> ids;
         for (auto const& id : utils::string::split(args.size() > 0 ? args[0] : std::string(), ",")) {
@@ -3396,6 +3604,11 @@ void ready(PlayLayer* pl) {
         "meanwhile, its objects in order: {}, SPs saved: {}", pl->m_objects->count(), t.betweenBatches + 1, t.foreignMade,
         storage::offMsg() != Msg::OutOfOrder, storage::level().has_value());
     t.betweenBatches = t.foreignMade = 0;
+    if (auto& c = g_objectsAsked; c.layer == pl) {
+        log::info("Smoke test: OBJECTS ASKED: {} made from the level's string, {} of them in the layer's init; {} asked "
+            "without high detail ones; {} not made; {} high detail made ({} of those dropped)",
+            c.calls, c.beforeInit, c.low, c.none, c.high, c.highAskedLow);
+    }
     if (t.scripted) {
         if (t.steer) {
             // Mode, gravity, size, dual, mirror, speed portals and teleports.
@@ -3730,7 +3943,67 @@ class $modify(SPCSmokePerfScene, CCDirector) {
     }
 };
 
+// "page": a level page that wants to download its level — not in a test: the copy's saves stay as they are.
+class $modify(SPCSmokePageProbe, LevelInfoLayer) {
+    void downloadLevel() {
+        if (g_smoke.active) {
+            log::error("Smoke test: PAGE: the level's page wants to download it: not done in a test");
+            return;
+        }
+        LevelInfoLayer::downloadLevel();
+    }
+};
+
+// What the game, past the mod's own hook (SPCLevelObjects), asks of each object it makes for a level layer from the
+// level's string: whether to leave high detail objects out (Low Detail Mode). "ofv:low" / "ofv:drop": see objectsMode.
+class $modify(SPCSmokeObjectProbe, GameObject) {
+    static void onModify(auto& self) {
+        if (auto res = self.setHookPriority("GameObject::objectFromVector", Priority::VeryLate); res.isErr()) {
+            log::error("Smoke test: can't set the priority of the objectFromVector probe: {}", res.unwrapErr());
+        }
+    }
+
+    static GameObject* objectFromVector(std::vector<std::string>& values, std::vector<void*>& present,
+        GJBaseGameLayer* layer, bool lowDetail) {
+        auto pl = g_smoke.active ? typeinfo_cast<PlayLayer*>(layer) : nullptr;
+        if (!pl) return GameObject::objectFromVector(values, present, layer, lowDetail);
+        auto& c = g_objectsAsked;
+        if (c.layer != pl) c = ObjectsAsked{pl};
+        c.calls++;
+        c.beforeInit += !c.initDone;
+        c.low += lowDetail;
+        auto const& mode = g_smoke.objectsMode;
+        if (mode == "low") lowDetail = true;
+        // "ofv:skip": every thousandth object not made at all, its unique ID not taken (the rest in order).
+        if (mode == "skip" && c.calls % 1000 == 0) {
+            c.none++;
+            return nullptr;
+        }
+        auto obj = GameObject::objectFromVector(values, present, layer, lowDetail);
+        if (obj && obj->m_isHighDetail) {
+            c.high++;
+            if (mode == "drop" && c.high % 2 == 0) {
+                c.highAskedLow++;
+                obj = nullptr;
+            }
+        }
+        if (!obj) c.none++;
+        return obj;
+    }
+};
+
 class $modify(SPCSmokeSetupProbe, PlayLayer) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (g_smoke.active) g_objectsAsked = ObjectsAsked{this};
+        bool ok = PlayLayer::init(level, dontCreateObjects);
+        if (g_smoke.active) {
+            if (g_objectsAsked.layer == this) g_objectsAsked.initDone = true;
+            log::info("Smoke test: INIT returned: {} objects so far, {} made from the level's string",
+                m_objects ? m_objects->count() : 0, g_objectsAsked.layer == this ? g_objectsAsked.calls : 0);
+        }
+        return ok;
+    }
+
     void createObjectsFromSetupFinished() {
         probeSetup(this, "objects finished, before");
         PlayLayer::createObjectsFromSetupFinished();

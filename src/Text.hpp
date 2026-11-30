@@ -42,6 +42,10 @@ namespace text {
         Save,
         SPsWithLowDetail,
         SPsWithoutLowDetail,
+        SPsWithOtherMod,
+        SPsWithoutOtherMod,
+        ObjectsLeftOut,      // {count}
+        ObjectsLeftOutAdded, // {count}
         // Export and import.
         Export,
         Import,
@@ -75,6 +79,9 @@ namespace text {
         OtherGame,        // {game version}
         ForLowDetail,
         ForFullDetail,
+        ForOtherMod,
+        ForWithoutOtherMod,
+        OtherModLabel,    // a level's SPs for another mod's objects, in the storage list
         FileType,
         // "Replace all" and versions of the level's SPs.
         ReplaceQuestion,  // {count}

@@ -311,7 +311,8 @@ protected:
         auto result = transfer::take(m_pack, m_picked, replace);
         // Adding, and all of them are here.
         if (result.added == 0 && result.failed == 0) return core::notify(NotificationIcon::Info, str(Msg::PickedAlreadyHere));
-        if (result.failed > 0) {
+        if (result.leftOut > 0) core::notify(NotificationIcon::Warning, text::format(Msg::ObjectsLeftOutAdded, result.leftOut));
+        else if (result.failed > 0) {
             auto msg = result.saved ? Msg::ImportFailedSaved : Msg::ImportFailed;
             core::notify(NotificationIcon::Warning, text::format(msg, result.failed));
         }

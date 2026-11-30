@@ -72,6 +72,23 @@ std::string_view withoutLowDetail(std::string_view key) {
     return key;
 }
 
+// A folder of SPs placed with another mod's set of objects (Eclipse's Layout Mode): "<level key>-set-<hash>".
+constexpr std::string_view SET_MARK = "-set-";
+
+// The level's key alone: without Low Detail Mode's suffix, or another mod's set of objects'.
+std::string_view levelPart(std::string_view key) {
+    key = withoutLowDetail(key);
+    if (auto at = key.rfind(SET_MARK); at != std::string_view::npos) key = key.substr(0, at);
+    return key;
+}
+
+// "-set-<hash>", or "".
+std::string_view setPart(std::string_view key) {
+    key = withoutLowDetail(key);
+    auto at = key.rfind(SET_MARK);
+    return at == std::string_view::npos ? std::string_view() : key.substr(at);
+}
+
 std::filesystem::path defaultFolder() {
     PWSTR path = nullptr;
     std::filesystem::path folder;
@@ -179,13 +196,14 @@ Result<> checkLevel(matjson::Value const& level, storage::LevelInfo const& open)
     auto name = level["name"].asString().unwrapOr("?");
     auto const& identity = level["identity"];
     // The player's own level goes by its objects: in GD 2.2081 it had another key.
-    if (withoutLowDetail(key) != withoutLowDetail(open.key) &&
-        !storage::ownLevel2081(std::string(withoutLowDetail(key)), name, identity)) {
+    if (levelPart(key) != levelPart(open.key) &&
+        !storage::ownLevel2081(std::string(levelPart(key)), name, identity)) {
         return Err(text::format(Msg::OtherLevel, name));
     }
     if (key.ends_with(LOW_DETAIL_SUFFIX) != open.key.ends_with(LOW_DETAIL_SUFFIX)) {
         return fail(key.ends_with(LOW_DETAIL_SUFFIX) ? Msg::ForLowDetail : Msg::ForFullDetail);
     }
+    if (setPart(key) != setPart(open.key)) return fail(setPart(key).empty() ? Msg::ForWithoutOtherMod : Msg::ForOtherMod);
     // Made in GD 2.2081 for this level version: open() converts them. For another version of it: that's what's wrong,
     // not the game.
     if (storage::fits2081(identity)) return Ok();
@@ -365,7 +383,7 @@ Result<Pack> open(std::filesystem::path const& path) {
         auto const& identity = manifest["level"]["identity"];
         if (storage::fits2081(identity)) {
             auto key = manifest["level"]["key"].asString().unwrapOr("");
-            auto converted = storage::convertFiles2081(identity, std::string(withoutLowDetail(key)), files);
+            auto converted = storage::convertFiles2081(identity, std::string(levelPart(key)), files);
             int done = 0;
             for (size_t f = 0; f < files.size(); f++) {
                 if (!converted[f]) continue;

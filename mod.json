@@ -55,6 +55,12 @@
             "name": "SP recording",
             "description": "To place an SP at any moment, the mod keeps a short record of your run. <cy>Only in practice</c>: in practice mode only. <cy>Off</c>: never, and no SPs can be placed; starting from your SPs works as always. The record takes a little of each frame, nothing when it's off."
         },
+        "ldm-shared": {
+            "type": "bool",
+            "default": true,
+            "name": "Same SPs in Low Detail Mode",
+            "description": "On: in <cy>Low Detail Mode</c> the level's high detail objects are made too, but not drawn and not collided with, so your SPs are the same with that mode and without it. It takes back part of the FPS that mode gives. Off: SPs placed with <cy>Low Detail Mode</c> are apart from the others. A level that already has SPs placed apart keeps them so. Applies when you enter a level."
+        },
         "switcher": {
             "type": "bool",
             "default": true,

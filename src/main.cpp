@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -1564,6 +1565,9 @@ void notifyLoaded(storage::Loaded const& loaded, size_t count) {
         case Notice::CantMoveLowDetail: notify(warn, Msg::CantMoveLowDetail); break;
         case Notice::SPsWithLowDetail: notify(warn, Msg::SPsWithLowDetail); break;
         case Notice::SPsWithoutLowDetail: notify(warn, Msg::SPsWithoutLowDetail); break;
+        case Notice::SPsWithOtherMod: notify(warn, Msg::SPsWithOtherMod); break;
+        case Notice::SPsWithoutOtherMod: notify(warn, Msg::SPsWithoutOtherMod); break;
+        case Notice::ObjectsLeftOut: notify(warn, Msg::ObjectsLeftOut, loaded.leftOut); break;
     }
 }
 
@@ -1680,7 +1684,7 @@ ImportResult import(std::vector<Incoming> const& files, Replace replace) {
     saveUnsaved();
     std::vector<ByteSpan> bytes;
     for (auto const& f : files) bytes.push_back(f.file);
-    auto added = storage::add(bytes, s.nextId);
+    auto added = storage::add(bytes, s.nextId, out.leftOut);
     for (auto const& sp : added) (sp ? out.added : out.failed)++;
     // Nothing came in: the level's SPs stay, even when replacing.
     if (out.added == 0) return out;
@@ -1748,6 +1752,59 @@ $on_mod(Loaded) {
         if (!down || repeat || !PlayLayer::get() || !switcherOn()) return false;
         return switchSP(1);
     });
+}
+
+// High detail objects made in Low Detail Mode stay out of every section (storage::keepsHighDetail()): not added, not
+// moved between them (the game would take one out of a section it isn't in). The game moves objects between sections
+// each frame, so these hooks are on only while some are out (syncSectionHooks()): play is as without the mod otherwise.
+// Filled as the hooks are made (onModify, in static initialization): a function's own, there before any of it.
+std::vector<Hook*>& sectionHooks() {
+    static std::vector<Hook*> hooks;
+    return hooks;
+}
+
+class $modify(SPCHighDetailSections, GJBaseGameLayer) {
+    static void onModify(auto& self) {
+        for (auto name : {"GJBaseGameLayer::addToSection", "GJBaseGameLayer::updateObjectSection",
+                 "GJBaseGameLayer::removeObjectFromSection"}) {
+            auto hook = self.getHook(name);
+            if (hook.isErr()) {
+                log::error("No {} hook: {}", name, hook.unwrapErr());
+                continue;
+            }
+            hook.unwrap()->setAutoEnable(false);
+            sectionHooks().push_back(hook.unwrap());
+        }
+    }
+
+    void addToSection(GameObject* object) {
+        if (storage::keptOut(this, object)) return;
+        GJBaseGameLayer::addToSection(object);
+    }
+
+    void updateObjectSection(GameObject* object) {
+        if (storage::keptOut(this, object)) return;
+        GJBaseGameLayer::updateObjectSection(object);
+    }
+
+    void removeObjectFromSection(GameObject* object) {
+        if (storage::keptOut(this, object)) return;
+        GJBaseGameLayer::removeObjectFromSection(object);
+    }
+};
+
+// On while any layer keeps high detail objects out (from its keepHighDetailOut() till it goes).
+void syncSectionHooks() {
+    bool on = storage::keepingOut();
+    int turned = 0;
+    for (auto hook : sectionHooks()) {
+        if (hook->isEnabled() == on) continue;
+        if (auto res = hook->toggle(on); res.isErr()) {
+            log::error("Can't turn the section hook {}: {}", on ? "on" : "off", res.unwrapErr());
+        }
+        else turned++;
+    }
+    if (turned > 0) log::info("Section hooks {}: {} of {}", on ? "on" : "off", turned, sectionHooks().size());
 }
 
 class $modify(SPCBaseLayer, GJBaseGameLayer) {
@@ -1918,6 +1975,19 @@ class $modify(SPCHandStartPoses, PlayLayer) {
     }
 };
 
+// Low Detail Mode with its high detail objects made too (storage::makesHighDetail()): the game asks of each object it
+// makes from the level's string whether to leave high detail ones out — in the layer's init, or in the frames after it
+// (an online level from its page). For that layer it's told not to; the level's own Low Detail Mode isn't touched.
+class $modify(SPCLevelObjects, GameObject) {
+    static GameObject* objectFromVector(std::vector<std::string>& values, std::vector<void*>& present,
+        GJBaseGameLayer* layer, bool lowDetail) {
+        if (!lowDetail || !storage::makesHighDetail(layer)) return GameObject::objectFromVector(values, present, layer, lowDetail);
+        auto obj = GameObject::objectFromVector(values, present, layer, false);
+        storage::madeForHighDetail(obj);
+        return obj;
+    }
+};
+
 // The SPs' objects for other mods' switchers as the level finishes making its objects (madeEarly). Past every
 // other mod's hook, right after the game: when theirs go on after the game's, these are there.
 class $modify(SPCEarlyObjects, PlayLayer) {
@@ -1989,6 +2059,8 @@ class $modify(SPCBlanksOut, PlayLayer) {
         leftWithoutQuit(this, "its scene replaced");
         storage::unhide(this);
         storage::objectsMade(this);
+        storage::layerGone(this);
+        syncSectionHooks();
         PlayLayer::~PlayLayer();
     }
 };
@@ -2002,6 +2074,9 @@ class $modify(SPCPlayLayer, PlayLayer) {
         g_sessionCount++;
         g_rec = Recording{};
         g_play = Playback{};
+        // Low Detail Mode with its high detail objects made too (storage::keepsHighDetail(), SPCLevelObjects).
+        storage::wantsHighDetail(this, level);
+        syncSectionHooks();
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         log::info("PlayLayer::init: level {} \"{}\"", level->m_levelID.value(), level->m_levelName);
         return true;
@@ -2025,11 +2100,16 @@ class $modify(SPCPlayLayer, PlayLayer) {
     // what the game (and other mods) add after the level's objects, the anticheat spike first.
     void createObjectsFromSetupFinished() {
         storage::objectsMade(this);
+        storage::keepHighDetailOut(this);
+        syncSectionHooks();
         PlayLayer::createObjectsFromSetupFinished();
     }
 
     void setupHasCompleted() {
         storage::objectsMade(this);
+        storage::keepHighDetailOut(this);
+        syncSectionHooks();
+        storage::matchFullLevel(this);
         // The level has created its objects and picked its own startpos, if it has one. The SPs' objects,
         // added from here on, aren't hidden.
         g_session.levelShown = !g_session.hiding;
