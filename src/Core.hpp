@@ -62,7 +62,6 @@ namespace core {
     };
     struct ImportResult {
         int added = 0, failed = 0;
-        int leftOut = 0;   // of the failed: they refer to objects another mod left out of this entry
         int notMoved = 0;  // replacing: SPs of the level that couldn't be set aside or deleted
         bool saved = false;  // replacing: the level's SPs went to a version
         bool existing = false;  // saved: a version had them already (the newest now)

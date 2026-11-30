@@ -1567,7 +1567,6 @@ void notifyLoaded(storage::Loaded const& loaded, size_t count) {
         case Notice::SPsWithoutLowDetail: notify(warn, Msg::SPsWithoutLowDetail); break;
         case Notice::SPsWithOtherMod: notify(warn, Msg::SPsWithOtherMod); break;
         case Notice::SPsWithoutOtherMod: notify(warn, Msg::SPsWithoutOtherMod); break;
-        case Notice::ObjectsLeftOut: notify(warn, Msg::ObjectsLeftOut, loaded.leftOut); break;
     }
 }
 
@@ -1684,7 +1683,7 @@ ImportResult import(std::vector<Incoming> const& files, Replace replace) {
     saveUnsaved();
     std::vector<ByteSpan> bytes;
     for (auto const& f : files) bytes.push_back(f.file);
-    auto added = storage::add(bytes, s.nextId, out.leftOut);
+    auto added = storage::add(bytes, s.nextId);
     for (auto const& sp : added) (sp ? out.added : out.failed)++;
     // Nothing came in: the level's SPs stay, even when replacing.
     if (out.added == 0) return out;

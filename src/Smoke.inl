@@ -3055,33 +3055,6 @@ void nextAction() {
         log::info("Smoke test: LEVEL_LDM {}: toggled {}, has it {}", parts[0], level->m_lowDetailModeToggled, level->m_lowDetailMode);
         return next();
     }
-    if (op == "string") {
-        storage::checkStringObjects(pl, rest);
-        return next();
-    }
-    // "strfind:<id>,<x>,<y>": the level string's objects of that ID within a unit of that start position, as written.
-    if (op == "strfind") {
-        auto want = utils::string::split(std::string(rest), ",");
-        if (want.size() != 3) return next();
-        float x = utils::numFromString<float>(want[1]).unwrapOr(0.f), y = utils::numFromString<float>(want[2]).unwrapOr(0.f);
-        auto raw = std::string(ZipUtils::decompressString(pl->m_level->m_levelString, false, 0));
-        auto parts = utils::string::split(raw, ";");
-        for (size_t i = 1; i < parts.size(); i++) {
-            auto fields = utils::string::split(parts[i], ",");
-            bool id = false, nearX = false, nearY = false;
-            for (size_t k = 0; k + 1 < fields.size(); k += 2) {
-                if (fields[k] == "1") id = fields[k + 1] == want[0];
-                if (fields[k] == "2") nearX = std::abs(utils::numFromString<float>(fields[k + 1]).unwrapOr(NAN) - x) < 1.f;
-                if (fields[k] == "3") nearY = std::abs(utils::numFromString<float>(fields[k + 1]).unwrapOr(NAN) + 90.f - y) < 1.f;
-            }
-            if (id && nearX && nearY) log::info("Smoke test: STRFIND {}: object {}: {}", rest, i - 1, parts[i]);
-        }
-        return next();
-    }
-    if (op == "fullmap") {
-        storage::checkFullPlaces(pl, rest);
-        return next();
-    }
     // "ldm:<tag>": Low Detail Mode as the layer and the level have it, and the objects the level made.
     if (op == "ldm") {
         int high = 0;

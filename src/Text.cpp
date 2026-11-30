@@ -58,8 +58,6 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"Your SPs here are for Low Detail Mode off: turn it off", "Твои SP здесь — без Low Detail Mode: выключи его"},
     {"Your SPs here are for a mod that changes the level's objects", "Твои SP здесь — для мода, который меняет объекты уровня"},
     {"Your SPs here are for the level without the mod that changes its objects: turn it off", "Твои SP здесь — без мода, который меняет объекты уровня: выключи его"},
-    {"SPs not loaded: {}, another mod left out objects they need\nWithout it they load", "Не загрузилось SP: {} — другой мод убрал нужные им объекты\nБез него они загрузятся"},
-    {"SPs not added: {}, another mod left out objects they need\nAdd them without it", "Не добавлено SP: {} — другой мод убрал нужные им объекты\nДобавь их без него"},
     {"Export", "Экспорт"},
     {"Import", "Импорт"},
     {"Export SPs", "Экспорт SP"},

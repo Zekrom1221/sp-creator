@@ -34,8 +34,6 @@ namespace storage {
         // None here, but some placed with another mod's set of objects (Eclipse's Layout Mode) / without it.
         SPsWithOtherMod,
         SPsWithoutOtherMod,
-        // `leftOut` SPs not loaded: they refer to objects another mod left out of this entry (their files stay).
-        ObjectsLeftOut,
     };
 
     struct Loaded {
@@ -51,7 +49,6 @@ namespace storage {
         // The set aside SPs were made in GD 2.2081: those moved over were converted (kept as they were apart, by
         // the storage folder), the others too can't be in Versions.
         bool from2081 = false;
-        int leftOut = 0;  // ObjectsLeftOut
     };
 
 #ifdef SPC_SMOKE
@@ -91,9 +88,10 @@ namespace storage {
     void beforeBatch(PlayLayer* pl);
     void afterBatch(PlayLayer* pl);
     void objectsMade(PlayLayer* pl);
-    // Once the level has made its objects, before the game starts it (setupHasCompleted): if they're fewer or other
-    // than a full entry's (Low Detail Mode, another mod leaving some out), each gets the unique ID of its place in a
-    // full entry, so that SPs fit every entry (load() and save() go by those). Read from the level's string.
+    // Once the level has made its objects, before the game starts it (setupHasCompleted): which SPs this entry's
+    // objects take. Out of order, another mod's set of objects (Eclipse's Layout Mode): a folder of their own
+    // (<key>-set-<hash>, by the objects' IDs and kinds). Low Detail Mode without the high detail objects: that mode's
+    // own folder (-ldm), as in 1.0.0. Otherwise the level's.
     void matchFullLevel(PlayLayer* pl);
     // Once the level has created its objects.
     Loaded load(PlayLayer* pl);
@@ -110,12 +108,6 @@ namespace storage {
     // Gives an SP's object a unique ID of the mod's own, which no other object has (the game keys a startpos's
     // checkpoint by its ID); one that has one keeps it.
     void numberObject(PlayLayer* pl, GameObject* obj);
-#ifdef SPC_SMOKE
-    // Smoke test ("string:<tag>"): the level's objects read from its string against those the level made, logged.
-    void checkStringObjects(PlayLayer* pl, std::string_view tag);
-    // Smoke test ("fullmap:<tag>"): where this entry's objects stand in a full one, logged and in smoke-full-<tag>.csv.
-    void checkFullPlaces(PlayLayer* pl, std::string_view tag);
-#endif
     // The level's own startposes hidden from other mods (main.cpp). An object for them to get instead of
     // `startPos`, made while the level makes its objects (null if it can't be made).
     GameObject* blankFor(GameObject* startPos);
@@ -186,9 +178,8 @@ namespace storage {
     // Content of the SP's saved file, as in Header; 0 if it can't be read.
     uint64_t contentOf(StartPoint const& sp);
     // SP files (passed through readHeader) loaded and saved under ids from `nextId` on: an SP per file,
-    // null where it didn't work (in the log). Reads the checkpoints. `leftOut` of them refer to objects another mod
-    // left out of this entry: not added either.
-    std::vector<std::shared_ptr<StartPoint>> add(std::vector<geode::ByteSpan> const& files, int& nextId, int& leftOut);
+    // null where it didn't work (in the log). Reads the checkpoints.
+    std::vector<std::shared_ptr<StartPoint>> add(std::vector<geode::ByteSpan> const& files, int& nextId);
     // What put SPs into a version: "Replace all" or deleting them (setAside), or load() for another version
     // of the level.
     enum class AsideFor { Replace, Delete, OtherLevelVersion };

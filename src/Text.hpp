@@ -44,8 +44,6 @@ namespace text {
         SPsWithoutLowDetail,
         SPsWithOtherMod,
         SPsWithoutOtherMod,
-        ObjectsLeftOut,      // {count}
-        ObjectsLeftOutAdded, // {count}
         // Export and import.
         Export,
         Import,
