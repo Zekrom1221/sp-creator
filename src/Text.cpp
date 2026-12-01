@@ -181,6 +181,12 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"the file is busy with another program", "файл занят другой программой"},
     {"not enough memory", "не хватает памяти"},
     {"a write error, see the log", "ошибка записи, подробности в логе"},
+    {"SP Creator {} is out", "Вышла SP Creator {}"},
+    {"You have {}", "У тебя {}"},
+    {"Open", "Открыть"},
+    {"Later", "Позже"},
+    {"Don't remind me", "Не напоминать"},
+    {"\"Don't remind me\" is about this version only", "«Не напоминать» — только об этой версии"},
 }};
 // Entries left out would be null.
 static_assert(std::ranges::all_of(TEXTS, [](Entry const& e) { return e.en && e.ru; }), "a text is missing");

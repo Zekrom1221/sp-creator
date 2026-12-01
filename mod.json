@@ -123,6 +123,12 @@
             "default": true,
             "name": "Block control in the auto part",
             "description": "On: your clicks in the auto part are ignored until it ends. Off: your first click ends the auto part and you play from there."
+        },
+        "check-updates": {
+            "type": "bool",
+            "default": true,
+            "name": "Check for updates",
+            "description": "Once a launch, at the main menu, the mod asks GitHub for its latest version. A newer one gets a popup with a button to its page. The request tells only which mod and version is asking (GitHub sees it as any visit to a site). Off: nothing is asked."
         }
     }
 }

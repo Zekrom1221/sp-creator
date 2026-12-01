@@ -21,6 +21,7 @@
 #include "Disk.hpp"
 #include "SPList.hpp"
 #include "Transfer.hpp"
+#include "Update.hpp"
 
 // Eclipse Menu's API headers, from the installed mod (build.bat smoke finds them; not part of this repo): the
 // test turns its options on and off as its menu does.
@@ -195,6 +196,12 @@ struct SmokeTest {
     float handoffX = NAN;         // of the attempt being played, once handed over
     std::string handoffMode;
     std::vector<std::function<void()>> restores;  // settings changed by "setting", put back at the end
+    // The asking GitHub for a newer version (smokeUpdate): the next main menu asks ("update_launch"), at that address;
+    // the mod's version as the asking takes it ("update_version"); "Don't remind me" to be put back at the end.
+    bool updateAtMenu = false;
+    std::string updateUrl;
+    std::optional<geode::VersionInfo> updateVersion;
+    bool updateSkipKept = false;
     int referenceLevel = 0;       // the level the reference run is of: other levels get blind jumps
     // "foreign_players" (or "foreign:<n>" in a script, for the next level entered): as Globed with that many other
     // players in the level, two player objects each, made between the level's first two batches of objects.
@@ -2227,6 +2234,74 @@ void smokeRename(size_t i, std::string const& typed) {
     });
 }
 
+geode::VersionInfo smokeUpdateVersion() {
+    return g_smoke.updateVersion.value_or(Mod::get()->getVersion());
+}
+
+// A newer version on GitHub (Update.cpp). "update_version:<x.y.z>": the mod's version as the asking takes it.
+// "update_reply:<status>:<body>": an answer taken as GitHub's is. "update_check" ("update_check:<url>"): a real
+// asking, the script going on once its answer is taken. "update_launch" ("update_launch:<url>"): this launch's asking
+// and showing forgotten, the next main menu asks as the first of a launch does (then "menu_reenter"). "update_popup":
+// the popup now, in the level. "update_forget": this launch's asking and showing forgotten, and "Don't remind me"
+// (put back at the end; "update_forget:state" keeps it). "update_state:<tag>": what was found, shown, skipped; the
+// popup on the screen.
+void smokeUpdate(std::string const& op, std::string const& rest) {
+    auto& t = g_smoke;
+    auto next = [] { Loader::get()->queueInMainThread(nextAction); };
+    if (op == "update_version") {
+        auto version = VersionInfo::parse(rest);
+        if (version.isErr()) log::error("Smoke test: update_version {}: {}", rest, version.unwrapErr());
+        else t.updateVersion = version.unwrap();
+        return next();
+    }
+    if (op == "update_reply") {
+        auto colon = rest.find(':');
+        int code = utils::numFromString<int>(rest.substr(0, colon)).unwrapOr(0);
+        update::take(code, colon == std::string::npos ? std::string() : rest.substr(colon + 1), "", smokeUpdateVersion());
+        return next();
+    }
+    if (op == "update_check") {
+        update::ask(rest.empty() ? update::LATEST_URL : rest, smokeUpdateVersion(), [] {
+            Loader::get()->queueInMainThread(nextAction);
+        });
+        return;
+    }
+    if (op == "update_launch") {
+        update::forget();
+        t.updateAtMenu = true;
+        t.updateUrl = rest.empty() ? update::LATEST_URL : rest;
+        return next();
+    }
+    if (op == "update_popup") {
+        if (!update::found()) log::error("Smoke test: update_popup: nothing found");
+        update::showPopup();
+        return afterFrames(30, nextAction);
+    }
+    if (op == "update_forget") {
+        update::forget();
+        // "update_forget:state": "Don't remind me" kept.
+        if (rest == "state") return next();
+        auto mod = Mod::get();
+        if (!std::exchange(t.updateSkipKept, true)) {
+            auto was = mod->getSavedValue<std::string>("update-skipped");
+            t.restores.push_back([was] { Mod::get()->setSavedValue<std::string>("update-skipped", was); });
+        }
+        mod->setSavedValue<std::string>("update-skipped", "");
+        return next();
+    }
+    if (op == "update_state") {
+        auto const& found = update::found();
+        auto scene = CCDirector::get()->getRunningScene();
+        log::info("Smoke test: UPDATE {}: found {}, shown {}, skipped \"{}\", popup on the screen {}", rest,
+            found ? fmt::format("{} ({})", found->version.toNonVString(), found->page) : std::string("none"),
+            update::shown(), Mod::get()->getSavedValue<std::string>("update-skipped"),
+            scene && scene->getChildByID("update-popup"_spr) != nullptr);
+        return next();
+    }
+    log::error("Smoke test: no op {}", op);
+    return next();
+}
+
 void nextAction() {
     auto& t = g_smoke;
     auto pl = PlayLayer::get();
@@ -3221,6 +3296,7 @@ void nextAction() {
         for (auto obj : g_session.retired) describe(obj, "retired");
         return next();
     }
+    if (op.starts_with("update_")) return smokeUpdate(op, rest);
     // "notice_layout:<tag>": the shown notification's icon to the left or right of its text.
     if (op == "notice_layout") {
         auto icon = g_notice ? g_notice->getIcon() : nullptr;
@@ -3398,6 +3474,18 @@ bool takesOver() {
 
 bool keepsPlaying() {
     return g_smoke.active && !g_smoke.pausing;
+}
+
+bool asksUpdate(std::string& url, geode::VersionInfo& current) {
+    auto& t = g_smoke;
+    if (!std::exchange(t.updateAtMenu, false)) return false;
+    url = t.updateUrl;
+    current = smokeUpdateVersion();
+    return true;
+}
+
+bool opensLinks() {
+    return false;
 }
 
 bool takesSnapshots() {

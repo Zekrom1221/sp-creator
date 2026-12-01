@@ -40,6 +40,10 @@ void restarted(PlayLayer* pl);
 bool hit(PlayLayer* pl, PlayerObject* player, GameObject* object);  // true: noclip, no death
 void died(PlayLayer* pl);
 void quitting();
+// The main menu's asking GitHub for a newer version (Update.cpp): in a test only when a scenario has it, at the
+// address and against the version the scenario gives (`url`, `current`).
+bool asksUpdate(std::string& url, geode::VersionInfo& current);
+bool opensLinks();  // a button's link goes to the browser (in a test, only to the log)
 
 #else
 
@@ -59,6 +63,8 @@ inline void restarted(PlayLayer*) {}
 inline bool hit(PlayLayer*, PlayerObject*, GameObject*) { return false; }
 inline void died(PlayLayer*) {}
 inline void quitting() {}
+inline bool asksUpdate(std::string&, geode::VersionInfo&) { return true; }
+inline bool opensLinks() { return true; }
 
 #endif
 

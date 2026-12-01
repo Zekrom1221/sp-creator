@@ -14,6 +14,7 @@ add_library(${PROJECT_NAME} SHARED
     src/StorageList.cpp
     src/Text.cpp
     src/Transfer.cpp
+    src/Update.cpp
 )
 
 # The smoke test (src/Smoke.inl): development builds only, never a release.

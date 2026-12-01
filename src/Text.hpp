@@ -163,6 +163,13 @@ namespace text {
         FaultBusy,
         FaultMemory,
         FaultOther,
+        // A newer version on GitHub (Update.cpp).
+        UpdateTitle,      // {version}
+        UpdateYouHave,    // {version}
+        UpdateOpen,
+        UpdateLater,
+        UpdateSkip,
+        UpdateSkipNote,
         Count,
     };
 
