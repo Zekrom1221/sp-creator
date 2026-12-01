@@ -49,11 +49,17 @@ namespace {
 constexpr int STEPS_PER_SECOND = 240;
 // Steps of the original run kept after placing an SP, to compare the handoff with it.
 constexpr int TAIL_STEPS = 60;
-// Steps between hidden checkpoints: the auto part comes out up to this much longer than set.
-// Fewer would take more work while playing.
+// Steps between hidden checkpoints: an SP's handoff comes up to this much before the player placed it, for its auto
+// part to be as long as set. Fewer would take more work while playing.
 constexpr int CHECKPOINT_INTERVAL = 24;
 // Times in steps that are the same (sums of a step's time have rounding in them at other rates).
 constexpr double SAME_TIME = 1e-6;
+
+// Tenths of a second in `steps`, rounded down. An SP placed now, or cut to a length, has whole tenths; one placed by
+// 1.0.0 is up to CHECKPOINT_INTERVAL steps longer than it was placed with, and shows that.
+int tenthsOf(int steps) {
+    return steps / (STEPS_PER_SECOND / 10);
+}
 
 // A hidden checkpoint taken before `step` of the current attempt, at `clock`.
 struct Snapshot {
@@ -333,8 +339,14 @@ void notify(std::string const& text, NotificationIcon icon = NotificationIcon::I
     auto now = std::chrono::steady_clock::now();
     // On screen and not fading out yet: change it in place, its time starting over.
     if (g_notice && g_notice->isShowing() && g_noticeTimed && !g_noticeHidden && g_noticeHideAt - now > NOTICE_TIME / 5) {
-        setNoticeText(g_notice, text);
         g_notice->setIcon(icon);
+        // Geode adds the new icon after the label, on the right: back before it, as a new notification has it (its
+        // row lays out the children in their order, which their z order sorts). The text then lays it out.
+        if (auto ic = g_notice->getIcon(); ic && ic->getParent()) {
+            ic->setZOrder(-1);
+            ic->getParent()->sortAllChildren();
+        }
+        setNoticeText(g_notice, text);
         useClockActions(g_notice);  // parts made anew
         timeNotice(now);
         return;
@@ -548,6 +560,31 @@ bool staleX(Frames const& frames, size_t i) {
     return i > 0 && frames[i].x == frames[i - 1].x;
 }
 
+// How far along x the run went in a step about frame i (`x`; 0 where nothing moves the player), and the steps of the
+// game's frame there (`steps`: a stale frame shows a place up to that many steps back). Both between the frames the
+// game had moved the player for on either side of it: next to a stale one the frames show the player standing.
+struct RunStep {
+    float x = 0.f;
+    int steps = 1;
+};
+
+template <class Frames>
+RunStep runStep(Frames const& frames, size_t i) {
+    if (frames.size() < 2) return {};
+    size_t a = std::min(i, frames.size() - 1);
+    while (a > 0 && staleX(frames, a)) a--;
+    size_t b = a + 1;
+    while (b < frames.size() && staleX(frames, b)) b++;
+    if (b >= frames.size()) {
+        // None after it: the ones before.
+        if (a == 0) return {};
+        b = a;
+        a--;
+        while (a > 0 && staleX(frames, a)) a--;
+    }
+    return {std::abs(frames[b].x - frames[a].x) / static_cast<float>(b - a), static_cast<int>(b - a)};
+}
+
 // The same, for going between frames: the whole position the frame before's. Not x alone: in rotated gameplay
 // the player goes along y with x standing still.
 template <class Frames>
@@ -673,6 +710,9 @@ StartPosObject* addStartPos(PlayLayer* pl, CCPoint at, bool keepIds) {
     // placeObjects), every frame for the objects added on entering, till a restart from an SP.
     obj->m_isDontEnter = true;
     obj->m_ignoreEnter = true;
+    // Not drawn, as the level's startposes aren't (the game has them invisible): else after each restart the ones on
+    // the screen showed their sprite, fading out over a second.
+    obj->m_isInvisible = true;
     obj->setPosition(at);
     // Its own ID before addObject: whatever the game files there by ID has it from the start.
     storage::numberObject(pl, obj);
@@ -1108,8 +1148,9 @@ void readReserveFor(std::shared_ptr<StartPoint> const& sp) {
 
 // A checkpoint taken in the auto part is only as good as the replay it's taken in (the plan's probe: in BPATA an auto
 // part from further back got another speed, and the player was 11-16 units ahead of the run there, where the
-// replays that went right were 1-2 steps off at most): one this many of the run's steps off isn't taken.
-constexpr float CUT_STEPS_OFF = 3.f;
+// replays that went right were 1-2 steps off, up to 4 with stale frames): one further off than this many of the
+// run's steps isn't taken, nor than stale frames can make it (cutSteps).
+constexpr float CUT_STEPS_OFF = 5.f;
 // The least that is, where the run hardly moves on in a step.
 constexpr float CUT_MIN_OFF = 2.f;
 // Nor kept, if the auto part goes on drifting from there more than this many steps of the run (its replay from that
@@ -1117,6 +1158,13 @@ constexpr float CUT_MIN_OFF = 2.f;
 // 4-8 at most).
 constexpr float CUT_DRIFT_STEPS = 5.f;
 constexpr float CUT_MIN_DRIFT = 8.f;
+
+// The steps allowed off the run (CUT_STEPS_OFF, CUT_DRIFT_STEPS): `least`, nor fewer than the steps of the game's
+// frame there and one, as the run's frame and the player's place now may each be a stale one, up to a frame's steps
+// back.
+float cutSteps(float least, RunStep const& step) {
+    return std::max(least, static_cast<float>(step.steps + 1));
+}
 
 // The SP's length asked for stays what it plays: its auto part doesn't go there as the player's run did.
 void lengthNotTaken(std::shared_ptr<StartPoint> const& sp) {
@@ -1144,14 +1192,16 @@ void takeCut(PlayLayer* pl) {
     }
     auto now = captureFrame(pl);
     auto const& rec = from.frames[f];
-    float stepX = std::abs(from.frames[std::min(f + 1, n - 1)].x - rec.x);
-    if (stepX == 0.f && f > 0) stepX = std::abs(rec.x - from.frames[f - 1].x);
+    // The run's own step, not two frames' difference: next to stale frames that's 0 (then 2.00 was allowed where a
+    // stale frame alone made it 2.60), next to a frame the game moved the player for, a whole frame's way.
+    auto step = runStep(from.frames, static_cast<size_t>(f));
     float off = std::abs(now.x - rec.x);
-    float most = std::max(CUT_STEPS_OFF * stepX, CUT_MIN_OFF);
+    float most = std::max(cutSteps(CUT_STEPS_OFF, step) * step.x, CUT_MIN_OFF);
     CheckpointObject* cp = off <= most && now.dual == rec.dual ? pl->createCheckpoint() : nullptr;
     if (!cp) {
-        log::warn("SP {}: no length of {} steps: at its start the player is {:.2f} off the run (up to {:.2f}), dual {} "
-            "(the run {})", sp->id, sp->wanted, off, most, now.dual, rec.dual);
+        log::warn("SP {}: no length of {} steps: at its start the player is {:.2f} off the run (up to {:.2f}; {:.2f} a step, "
+            "frames of {} steps), dual {} (the run {})", sp->id, sp->wanted, off, most, step.x, step.steps, now.dual,
+            rec.dual);
         return lengthNotTaken(sp);
     }
     auto pressed = [](PlayerObject* p) { return p ? Pressed{p->m_jumpBuffered, p->m_stateRingJump} : Pressed{}; };
@@ -1169,9 +1219,9 @@ void takeCut(PlayLayer* pl) {
     cut->spawnStep = from.spawnStep + f;
     pb.cut = cut;
     pb.cutDrift = 0;
-    pb.cutMost = std::max(CUT_DRIFT_STEPS * stepX, CUT_MIN_DRIFT);
-    log::info("SP {}: a checkpoint for {} steps taken at step {} of {}, the player {:.2f} off the run there", sp->id,
-        cut->handoff(), f, n, off);
+    pb.cutMost = std::max(cutSteps(CUT_DRIFT_STEPS, step) * step.x, CUT_MIN_DRIFT);
+    log::info("SP {}: a checkpoint for {} steps taken at step {} of {}, the player {:.2f} off the run there (up to {:.2f}; "
+        "{:.2f} a step, frames of {} steps)", sp->id, cut->handoff(), f, n, off, most, step.x, step.steps);
 }
 
 // At the handoff: the checkpoint takeCut took is the SP's from now on, if the auto part went on as the run did (else it
@@ -1366,6 +1416,20 @@ std::string activeLabel() {
     return labelOf(current());
 }
 
+// What a notice on going to an SP says: its label and its auto part's length, "SP 3/21 (8.2%) 0.4 s", with a length
+// asked for that its next start takes on after it ("0.4 s -> 0.6 s"). The level start and its startposes: the label.
+std::string goingTo(Entry const& e) {
+    auto label = labelOf(e);
+    if (!e.sp) return label;
+    auto seconds = [](int steps) { return text::format(Msg::AutoPartSeconds, tenthsOf(steps) / 10.0); };
+    auto length = seconds(e.sp->handoff());
+    // Asked for of an SP a little longer than whole tenths (one placed by 1.0.0): the same tenths, no arrow.
+    if (e.sp->wanted > 0 && tenthsOf(e.sp->wanted) != tenthsOf(e.sp->handoff())) {
+        length = text::format(Msg::LengthChange, length, seconds(e.sp->wanted));
+    }
+    return label + " " + length;
+}
+
 // What the switcher goes through: the level start, then the SPs and the level's startposes in the switcher by x, as
 // other mods' switchers have them (Eclipse's, MegaHack's: the startposes by x, the level's first at the same x).
 std::vector<Entry> entries() {
@@ -1453,8 +1517,9 @@ Snapshot const* snapshotBefore(double clock) {
     return nullptr;
 }
 
-// An SP's run from the checkpoint `snap` till the player takes control (step `now`, at `nowClock`): what it plays.
-std::shared_ptr<StartPoint> spFrom(Snapshot const& snap, int now, double nowClock) {
+// An SP's run from the checkpoint `snap` till the player takes control (before step `end`, at `endClock`): what it
+// plays.
+std::shared_ptr<StartPoint> spFrom(Snapshot const& snap, int end, double endClock) {
     auto const& r = g_rec;
     auto sp = std::make_shared<StartPoint>();
     sp->cp = snap.cp;
@@ -1464,10 +1529,10 @@ std::shared_ptr<StartPoint> spFrom(Snapshot const& snap, int now, double nowCloc
     // till the handoff (at the game's own rate the recorded frames themselves), inputs at the steps they go in
     // before. The file is the same at any rate.
     sp->spawnStep = static_cast<int>(std::lround(snap.clock));
-    int count = static_cast<int>(std::ceil(nowClock - snap.clock - SAME_TIME));
+    int count = static_cast<int>(std::ceil(endClock - snap.clock - SAME_TIME));
     std::vector<size_t> inputFrames;  // the frames the inputs went in before
     for (auto const& in : r.inputs) {
-        if (in.seq < snap.inputSeq || in.step >= now) continue;
+        if (in.seq < snap.inputSeq || in.step >= end) continue;
         auto rel = in;
         size_t frame = static_cast<size_t>(in.step - r.firstStep);
         inputFrames.push_back(frame);
@@ -1510,7 +1575,7 @@ bool placeSP() {
         return true;
     }
     auto& r = g_rec;
-    // The player is in control from this step on, and from this time.
+    // Where the player is now, the step to come and the time.
     int now = r.step;
     double nowClock = r.clock;
     int autoSteps = static_cast<int>(std::lround(autoPartSeconds() * STEPS_PER_SECOND));
@@ -1519,15 +1584,42 @@ bool placeSP() {
         notify(NotificationIcon::Warning, Msg::TooEarly, autoPartSeconds());
         return true;
     }
-    auto sp = spFrom(*snap, now, nowClock);
+    // Control goes to the player the auto part's length after the checkpoint, to the step: as the hidden checkpoints
+    // come CHECKPOINT_INTERVAL steps apart, up to that much before the key, where the run had the player then.
+    double endClock = std::min(snap->clock + autoSteps, nowClock);
+    int end = now;
+    float nowX = pl->m_player1->m_position.x;
+    float x = nowX;
+    float percent = pl->getCurrentPercent();
+    auto later = std::find_if(r.times.begin(), r.times.end(), [&](double t) { return t > endClock - SAME_TIME; });
+    if (endClock < nowClock - SAME_TIME && later != r.times.end() && later != r.times.begin()) {
+        size_t k = static_cast<size_t>(later - r.times.begin());
+        end = r.firstStep + static_cast<int>(k);
+        // The frame at the handoff, or at another rate the one before it.
+        size_t k0 = r.times[k] > endClock + SAME_TIME ? k - 1 : k;
+        // The frames the game had moved the player for on either side (see stale), by time; past the last one, toward
+        // where the player is now.
+        size_t a = k0;
+        while (a > 0 && stale(r.frames, a)) a--;
+        size_t b = k0 + 1;
+        while (b < r.frames.size() && stale(r.frames, b)) b++;
+        double ta = r.times[a];
+        double tb = b < r.frames.size() ? r.times[b] : nowClock;
+        float xb = b < r.frames.size() ? r.frames[b].x : nowX;
+        x = tb - ta < SAME_TIME ? r.frames[a].x : lerp(r.frames[a].x, xb, (endClock - ta) / (tb - ta));
+        // The game's percent there: by as much less as the way from there to here is.
+        percent = std::clamp(percent - (startPosPercent(pl, nowX) - startPosPercent(pl, x)), 0.f, 100.f);
+    }
+    else endClock = nowClock;
+    auto sp = spFrom(*snap, end, endClock);
     sp->id = g_session.nextId++;
-    sp->x = pl->m_player1->m_position.x;
-    sp->percent = pl->getCurrentPercent();
+    sp->x = x;
+    sp->percent = percent;
     // The reserve, from as far back as there's a checkpoint for if not that far (the attempt's first).
-    Snapshot const* back = snapshotBefore(nowClock - reserveSteps());
+    Snapshot const* back = snapshotBefore(endClock - reserveSteps());
     if (!back && !r.snapshots.empty() && r.snapshots.front().step >= r.firstStep) back = &r.snapshots.front();
     if (back && back->clock < snap->clock - SAME_TIME) {
-        sp->reserve = spFrom(*back, now, nowClock);
+        sp->reserve = spFrom(*back, end, endClock);
         sp->reserve->id = sp->id;
         sp->reserve->x = sp->x;
         sp->reserve->percent = sp->percent;
@@ -1538,17 +1630,31 @@ bool placeSP() {
     sps.insert(at, sp);
     addObjectFor(pl, *sp);
     choose(sp);
+    // The run after the handoff, for a look at how starts from the SP go on from there: what's recorded of it so far,
+    // and the rest as it comes (collectTail).
     r.tailFor = sp;
-    r.tailFrom = nowClock;
+    r.tailFrom = endClock;
     r.tailLast.reset();
+    if (end < now) {
+        // From the last frame at the handoff or before it (frameAt goes on from there).
+        size_t i = static_cast<size_t>(end - r.firstStep);
+        if (i > 0 && r.times[i] > endClock + SAME_TIME) i--;
+        for (double t = endClock; t < r.times.back() + SAME_TIME && sp->tail.size() < TAIL_STEPS; t += 1.0) {
+            sp->tail.push_back(frameAt(r.frames, r.times, i, t, sp->tail.empty() ? r.frames[i] : sp->tail.back(),
+                [](size_t, size_t) { return false; }));
+        }
+        r.tailLast = r.frames.back();
+        r.tailLastClock = r.times.back();
+    }
     g_session.unsaved.push_back(sp);
-    notify(NotificationIcon::Success, Msg::Placed, activeLabel());
+    notify(NotificationIcon::Success, Msg::Placed, goingTo(current()));
     log::info("SP {} placed at x {:.1f} ({:.2f}%): spawn from step {}, auto part {} steps, {} inputs, practice {}; "
-        "reserve {} steps", sp->id, sp->x, sp->percent, snap->step, sp->handoff(), sp->inputs.size(), pl->m_isPracticeMode,
-        sp->reserveSteps());
-    if (std::abs((nowClock - snap->clock) - (now - snap->step)) > SAME_TIME) {
+        "reserve {} steps; {} steps before the key, at x {:.1f} ({:.2f}%)", sp->id, sp->x, sp->percent, snap->step,
+        sp->handoff(), sp->inputs.size(), pl->m_isPracticeMode, sp->reserveSteps(), now - end, nowX,
+        pl->getCurrentPercent());
+    if (std::abs((endClock - snap->clock) - (end - snap->step)) > SAME_TIME) {
         log::info("SP {}: placed at {:.1f} steps a second ({} steps of the run since the spawn), kept at 240", sp->id,
-            (now - snap->step) / (nowClock - snap->clock) * STEPS_PER_SECOND, now - snap->step);
+            (end - snap->step) / (endClock - snap->clock) * STEPS_PER_SECOND, end - snap->step);
     }
     return true;
 }
@@ -1733,7 +1839,7 @@ bool switchSP(int dir) {
     auto at = std::find(list.begin(), list.end(), current());
     int i = at == list.end() ? 0 : static_cast<int>(at - list.begin());
     auto to = list[(i + dir + n) % n];
-    notify(labelOf(to));
+    notify(goingTo(to));
     if (paused) restartPaused(pl, to);
     else restartFrom(pl, to);
     return true;
@@ -1872,6 +1978,12 @@ void select(SP const& sp) {
     choose(sp, true);
 }
 
+void playFrom(SP const& sp) {
+    prepareRestart();
+    choose(sp, true);
+    ::notify(goingTo(Entry{sp}));
+}
+
 void prepareRestart() {
     auto pl = PlayLayer::get();
     if (pl && pl->m_isPracticeMode) pl->removeAllCheckpoints();
@@ -1920,11 +2032,6 @@ double autoPartSeconds() {
     return ::autoPartSeconds();
 }
 
-// Tenths of a second in `steps`, rounded down (a length of whole tenths at another tick rate may come out a step
-// short).
-int tenthsOf(int steps) {
-    return (steps + 2) / (STEPS_PER_SECOND / 10);
-}
 
 Length length(SP const& sp) {
     if (!sp) return {};

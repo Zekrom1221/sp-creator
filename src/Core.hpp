@@ -24,6 +24,8 @@ namespace core {
     void select(SP const& sp);
     // Before restarting from the pause menu: practice checkpoints would win over the SP.
     void prepareRestart();
+    // "Play from here" in the SP list: restarts go to `sp` (prepareRestart and select), said as going to it is.
+    void playFrom(SP const& sp);
     // Deletes the SP without restarting; restarts go to the one before it if they went to it.
     void remove(SP const& sp);
     struct RemoveResult {
@@ -42,9 +44,9 @@ namespace core {
     std::pair<double, double> autoPartRange();
     void setAutoPartSeconds(double seconds);
 
-    // An SP's own auto part length in the SP list, in tenths of a second (rounded down: an SP is up to a tenth longer
-    // than the length it was placed with): what it plays, or the length asked for that its next start takes on
-    // (`waits`); the most it can be (all of its reserve). The least is MIN_LENGTH.
+    // An SP's own auto part length in the SP list, in tenths of a second (rounded down: one placed by 1.0.0 is up to a
+    // tenth longer than the length it was placed with): what it plays, or the length asked for that its next start
+    // takes on (`waits`); the most it can be (all of its reserve). The least is MIN_LENGTH.
     struct Length {
         int tenths = 0;
         int most = 0;

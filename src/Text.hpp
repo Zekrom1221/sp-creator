@@ -143,6 +143,7 @@ namespace text {
         // The auto part's length, from the SP list.
         AutoPartTitle,
         AutoPartSeconds,  // {seconds}
+        LengthChange,     // {length now} {length asked for}
         AutoPartNote,
         // An SP's own length (the SP list).
         LengthNotChanged, // {SP label}

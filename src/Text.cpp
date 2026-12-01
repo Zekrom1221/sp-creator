@@ -153,6 +153,8 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"{:.1f} MB", "{:.1f} МБ"},
     {"Auto part", "Авто-часть"},
     {"{:.1f} s", "{:.1f} с"},
+    // No arrow in the game's font nor in the mod's (Ubuntu Bold has none).
+    {"{} -> {}", "{} -> {}"},
     {"For SPs you place from now on.\nThose placed already stay as they are.",
         "Для SP, которые поставишь дальше.\nУже поставленные не меняются."},
     {"Couldn't change the auto part's length of {}: here it doesn't go the way your run did",

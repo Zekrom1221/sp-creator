@@ -1074,8 +1074,7 @@ protected:
     }
 
     void onPlay(core::SP const& sp) {
-        core::prepareRestart();
-        core::select(sp);
+        core::playFrom(sp);
         auto pause = m_pause;
         this->onClose(nullptr);
         // Restarting resumes the game; the restart goes to the chosen SP.

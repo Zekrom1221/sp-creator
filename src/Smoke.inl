@@ -3197,6 +3197,41 @@ void nextAction() {
         log::info("Smoke test: IN VIEW {}: camera {:.1f} to {:.1f}: {} objects, {} shown", rest, from, to, in, shown);
         return next();
     }
+    // "spobjects:<tag>": how the startpos objects stand for drawing, the SPs' and the level's (up to 3), and the
+    // camera: an SP's sprite on the screen for a moment after a restart (Valera, 01.12).
+    if (op == "spobjects") {
+        float from = pl->m_gameState.m_cameraPosition.x;
+        log::info("Smoke test: SPOBJ {}: camera {:.1f} to {:.1f}, step {}", rest, from,
+            from + CCDirector::get()->getWinSize().width, g_rec.step);
+        auto describe = [&](StartPosObject* obj, std::string const& who) {
+            auto parent = obj->getParent();
+            log::info("Smoke test: SPOBJ {} {} x {:.1f} y {:.1f}: visible {} opacity {} activated {} hide {} invisible {} "
+                "disabled {} {} parent {} in objects {} retired {}", rest, who, obj->getPositionX(), obj->getPositionY(),
+                obj->isVisible(), static_cast<int>(obj->getOpacity()), obj->m_isActivated, obj->m_isHide,
+                obj->m_isInvisible, obj->m_isDisabled, obj->m_isDisabled2, parent ? typeid(*parent).name() : "none",
+                pl->m_objects->containsObject(obj), isRetired(obj));
+        };
+        float to = from + CCDirector::get()->getWinSize().width;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            auto startPos = obj->m_objectID == 31 ? typeinfo_cast<StartPosObject*>(obj) : nullptr;
+            if (!startPos || obj->getPositionX() < from - 60.f || obj->getPositionX() > to + 60.f) continue;
+            auto sp = spOf(startPos);
+            describe(startPos, sp ? fmt::format("SP {}", sp->id) : std::string("level"));
+        }
+        for (auto obj : g_session.retired) describe(obj, "retired");
+        return next();
+    }
+    // "notice_layout:<tag>": the shown notification's icon to the left or right of its text.
+    if (op == "notice_layout") {
+        auto icon = g_notice ? g_notice->getIcon() : nullptr;
+        auto label = g_notice ? findFirstChildRecursive<geode::Label>(g_notice, [](geode::Label*) { return true; }) : nullptr;
+        if (icon && label) {
+            log::info("Smoke test: NOTICE LAYOUT {}: icon x {:.1f}, text x {:.1f}: icon on the {}", rest, icon->getPositionX(),
+                label->getPositionX(), icon->getPositionX() < label->getPositionX() ? "left" : "right");
+        }
+        else log::info("Smoke test: NOTICE LAYOUT {}: no notification", rest);
+        return next();
+    }
     // An Eclipse Menu option: "eclipse:bool:level.startpos_switcher:true", "eclipse:double:global.speedhack:0.3".
     if (op == "eclipse") {
         if (args.size() >= 3) smokeEclipse(args[0], args[1], args[2]);
