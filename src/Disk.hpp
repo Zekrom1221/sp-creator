@@ -17,6 +17,8 @@ namespace disk {
 
     // Why a read or write failed, for players: the error's text is the system's, in its language.
     enum class Fault { Full, NoAccess, Busy, Memory, Other };
+    // Why std::filesystem couldn't do it (a file not deleted).
+    Fault faultOf(std::error_code const& ec);
 
     // `fault`: why, if it fails.
     geode::Result<geode::ByteVector> readBinary(std::filesystem::path const& path, Fault* fault = nullptr);

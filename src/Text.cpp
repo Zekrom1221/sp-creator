@@ -187,6 +187,7 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"Later", "Позже"},
     {"Don't remind me", "Не напоминать"},
     {"\"Don't remind me\" is about this version only", "«Не напоминать» — только об этой версии"},
+    {"Couldn't delete {}: {}", "Не получилось удалить {}: {}"},
 }};
 // Entries left out would be null.
 static_assert(std::ranges::all_of(TEXTS, [](Entry const& e) { return e.en && e.ru; }), "a text is missing");

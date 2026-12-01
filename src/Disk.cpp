@@ -42,6 +42,20 @@ Fault faultOf(file::FileError const& error) {
 
 }
 
+Fault faultOf(std::error_code const& ec) {
+    // On Windows std::filesystem gives the system's own error codes (winerror.h, not taken in here).
+    constexpr int ACCESS_DENIED = 5, WRITE_PROTECT = 19, SHARING_VIOLATION = 32, LOCK_VIOLATION = 33, DISK_FULL = 112;
+    if (ec.category() != std::system_category()) return Fault::Other;
+    switch (ec.value()) {
+        case SHARING_VIOLATION:
+        case LOCK_VIOLATION: return Fault::Busy;
+        case ACCESS_DENIED:
+        case WRITE_PROTECT: return Fault::NoAccess;
+        case DISK_FULL: return Fault::Full;
+        default: return Fault::Other;
+    }
+}
+
 std::filesystem::path saveDir() {
     return Mod::get()->getSaveDir().toStdPath().unwrapOr(std::filesystem::path());
 }

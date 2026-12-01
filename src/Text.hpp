@@ -170,6 +170,7 @@ namespace text {
         UpdateLater,
         UpdateSkip,
         UpdateSkipNote,
+        SPNotDeleted,     // {SP label} {why}
         Count,
     };
 

@@ -2521,13 +2521,14 @@ void saveNames(std::vector<std::shared_ptr<StartPoint>> const& sps) {
     if (res.isErr()) log::error("Can't write {}: {}", namesPath(), res.unwrapErr());
 }
 
-bool remove(StartPoint const& sp) {
-    if (g_level.dir.empty()) return false;
+bool remove(StartPoint const& sp, disk::Fault* fault) {
+    if (g_level.dir.empty()) return true;
     std::error_code ec;
     std::filesystem::remove(spPath(sp.id), ec);
     if (ec) {
         // It stays, its reserve with it.
         log::error("Can't delete {}: {}", spPath(sp.id), ec.message());
+        if (fault) *fault = disk::faultOf(ec);
         return false;
     }
     // Its reserve too: of no SP, it would go when the level is next entered.
@@ -3146,6 +3147,20 @@ void holdReserve(int id, bool on) {
         if (held == INVALID_HANDLE_VALUE) error = GetLastError();
     }
     log::info("Smoke test: reserve file of SP {} {} (error {})", id, on ? "held" : "let go", error);
+}
+
+void holdSP(int id, bool on) {
+    static HANDLE held = INVALID_HANDLE_VALUE;
+    if (held != INVALID_HANDLE_VALUE) {
+        CloseHandle(held);
+        held = INVALID_HANDLE_VALUE;
+    }
+    DWORD error = 0;
+    if (on) {
+        held = CreateFileW(spPath(id).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (held == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    log::info("Smoke test: file of SP {} {} (error {})", id, on ? "held" : "let go", error);
 }
 #endif
 

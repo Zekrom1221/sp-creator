@@ -2582,6 +2582,16 @@ void nextAction() {
         storage::holdReserve(sps[i]->id, arg(1, 1) != 0);
         return next();
     }
+    // "holdsp:<SP index>:<1|0>": the same for its own file (storage::holdSP).
+    if (op == "holdsp") {
+        size_t i = static_cast<size_t>(arg(0, 0));
+        if (i >= sps.size()) {
+            log::warn("Smoke test: HOLDSP: no SP {}", i);
+            return next();
+        }
+        storage::holdSP(sps[i]->id, arg(1, 1) != 0);
+        return next();
+    }
     // "length:<SP index>:<tenths>": its own length asked for, as the SP list's slider does.
     if (op == "length") {
         size_t i = static_cast<size_t>(arg(0, 0));

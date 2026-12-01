@@ -1863,14 +1863,20 @@ void dropSP(PlayLayer* pl, std::shared_ptr<StartPoint> sp) {
     std::erase(s.unsaved, sp);
 }
 
-// Deletes an SP; restarts that went to it go to the one before it (or the level start).
-void removeSP(PlayLayer* pl, std::shared_ptr<StartPoint> sp) {
+// Deletes an SP, its file first: one that can't go (another program holding it) stays in the level, as it would be back
+// at the next entry, and the player is told why. Restarts that went to it go to the one before it (or the level start).
+bool removeSP(PlayLayer* pl, std::shared_ptr<StartPoint> sp) {
     auto& s = g_session;
-    if (indexOf(sp) < 0) return;
+    if (indexOf(sp) < 0) return false;
+    auto fault = disk::Fault::Other;
+    if (!storage::remove(*sp, &fault)) {
+        notify(NotificationIcon::Warning, Msg::SPNotDeleted, labelOf(sp), text::tr(faultMsg(fault)));
+        return false;
+    }
     dropSP(pl, sp);
-    storage::remove(*sp);
     if (!sp->name.empty()) storage::saveNames(s.sps);
     log::info("SP {} deleted", sp->id);
+    return true;
 }
 
 // Deletes the SP the player starts from, and restarts from the one before it (or the level start).
@@ -1882,7 +1888,7 @@ bool deleteSP() {
         notify(NotificationIcon::Warning, g_session.activeLevel ? Msg::NotAnSP : Msg::NoSPSelected);
         return true;
     }
-    removeSP(pl, sp);
+    if (!removeSP(pl, sp)) return true;
     notify(NotificationIcon::Success, Msg::Deleted, sp->percent);
     restartFrom(pl, current());
     return true;

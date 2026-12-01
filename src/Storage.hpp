@@ -139,8 +139,9 @@ namespace storage {
     // Its file is there: it was saved before.
     bool onDisk(StartPoint const& sp);
     void saveNames(std::vector<std::shared_ptr<StartPoint>> const& sps);
-    // False if its file couldn't be deleted (in the log). Its reserve file goes too.
-    bool remove(StartPoint const& sp);
+    // False if its file couldn't be deleted (in the log, why in `fault`): it stays. Its reserve file goes too. A level
+    // whose SPs can't be saved has no files of them: nothing stays.
+    bool remove(StartPoint const& sp, disk::Fault* fault = nullptr);
 #ifdef SPC_SMOKE
     // Smoke test: deletes the level's SP folder and its versions.
     void removeAll();
@@ -150,6 +151,8 @@ namespace storage {
     // Smoke test: on, SP `id`'s reserve file held open with no sharing, as another program may (it can't be read,
     // replaced or deleted); off, let go.
     void holdReserve(int id, bool on);
+    // Smoke test: the same for SP `id`'s own file.
+    void holdSP(int id, bool on);
 #endif
     // The level is left: its folder goes if nothing is kept for it, no SPs and no versions (with versions,
     // their "for an older level version" comes from its level.json). Versions without SPs go too. The hidden
