@@ -15,14 +15,19 @@ namespace disk {
     // The mod's save folder.
     std::filesystem::path saveDir();
 
-    geode::Result<geode::ByteVector> readBinary(std::filesystem::path const& path);
+    // Why a read or write failed, for players: the error's text is the system's, in its language.
+    enum class Fault { Full, NoAccess, Busy, Memory, Other };
+
+    // `fault`: why, if it fails.
+    geode::Result<geode::ByteVector> readBinary(std::filesystem::path const& path, Fault* fault = nullptr);
     geode::Result<std::string> readString(std::filesystem::path const& path);
     geode::Result<matjson::Value> readJson(std::filesystem::path const& path);
 
     geode::Result<> writeBinary(std::filesystem::path const& path, geode::ByteSpan data);
     geode::Result<> writeString(std::filesystem::path const& path, std::string_view data);
-    // Through a file beside it, so a write that fails leaves the old file whole.
-    geode::Result<> writeBinarySafe(std::filesystem::path const& path, geode::ByteSpan data);
+
+    // Through a file beside it, so a write that fails leaves the old file whole. `fault`: why, if it fails.
+    geode::Result<> writeBinarySafe(std::filesystem::path const& path, geode::ByteSpan data, Fault* fault = nullptr);
     geode::Result<> writeStringSafe(std::filesystem::path const& path, std::string_view data);
 
     // As UTF-8 text, and back.

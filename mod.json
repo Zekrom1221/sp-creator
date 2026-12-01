@@ -112,6 +112,12 @@
             "name": "Auto part length",
             "description": "Seconds the mod plays for you before handing over control. Applies to SPs placed after the change."
         },
+        "auto-part-reserve": {
+            "type": "bool",
+            "default": true,
+            "name": "Auto part reserve",
+            "description": "On: each new SP keeps a reserve, more of your run before it: 1 second, or <cy>Auto part length</c> and 0.3 s if that's more. In the SP list its auto part can then be made longer, up to that. SPs with a reserve take about twice the space. Off: new SPs keep none, and their auto part can only be made shorter."
+        },
         "block-input": {
             "type": "bool",
             "default": true,

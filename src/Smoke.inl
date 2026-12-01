@@ -748,7 +748,7 @@ void smokeTransfer() {
     variant("another level version", [](transfer::Raw& r) {
         r.manifest["level"]["identity"]["version"] = r.manifest["level"]["identity"]["version"].asInt().unwrapOr(0) + 1;
     });
-    variant("a newer format", [](transfer::Raw& r) { r.manifest["format"] = 2; });
+    variant("a newer format", [](transfer::Raw& r) { r.manifest["format"] = 3; });
     variant("one SP damaged", [](transfer::Raw& r) {
         if (!r.files.empty()) r.files[0][r.files[0].size() / 2] ^= 0x5a;
     });
@@ -766,6 +766,8 @@ void smokeTransfer() {
         if (r.files.empty()) return;
         auto noise = storage::variantOf(r.files[0], "noise");
         auto entry = r.manifest["sps"][0];
+        // SP files only (format 1 has no reserves).
+        r.manifest["format"] = 1;
         r.files.assign(40, noise);
         auto list = matjson::Value::array();
         for (int i = 0; i < 40; i++) list.push(entry);
@@ -1751,7 +1753,10 @@ void nextSmokePhase() {
 void smokeDescribe(std::string const& tag) {
     std::vector<std::string> sps, files, versions;
     for (auto const& sp : g_session.sps) {
-        sps.push_back(fmt::format("{} \"{}\" {:.2f}% x {:.1f} h{}", sp->id, sp->name, sp->percent, sp->x, sp->handoff()));
+        sps.push_back(fmt::format("{} \"{}\" {:.2f}% x {:.1f} h{}{}", sp->id, sp->name, sp->percent, sp->x, sp->handoff(),
+            sp->hasReserve() ? fmt::format(" r{}{}{}", sp->reserveSteps(), sp->reserve ? "" : " unread",
+                                   sp->wanted > 0 ? fmt::format(" w{}", sp->wanted) : std::string())
+                             : sp->reserveUnread ? std::string(" r held") : std::string()));
     }
     std::string names = "-", key = "-";
     int older = 0;
@@ -2481,6 +2486,39 @@ void nextAction() {
         t.noticeHiddenMs = -1;
         notify(NotificationIcon::Warning, Msg::TooEarly, autoPartSeconds());
         return smokeNoticeClock();
+    }
+    // "blocksave:<SP index>:<1|0>": its file can't be written (storage::blockSave), or can again.
+    if (op == "blocksave") {
+        size_t i = static_cast<size_t>(arg(0, 0));
+        if (i >= sps.size()) {
+            log::warn("Smoke test: BLOCKSAVE: no SP {}", i);
+            return next();
+        }
+        storage::blockSave(sps[i]->id, arg(1, 1) != 0);
+        return next();
+    }
+    // "holdreserve:<SP index>:<1|0>": its reserve file held by "another program" (storage::holdReserve), or let go.
+    if (op == "holdreserve") {
+        size_t i = static_cast<size_t>(arg(0, 0));
+        if (i >= sps.size()) {
+            log::warn("Smoke test: HOLDRESERVE: no SP {}", i);
+            return next();
+        }
+        storage::holdReserve(sps[i]->id, arg(1, 1) != 0);
+        return next();
+    }
+    // "length:<SP index>:<tenths>": its own length asked for, as the SP list's slider does.
+    if (op == "length") {
+        size_t i = static_cast<size_t>(arg(0, 0));
+        if (i >= sps.size()) {
+            log::warn("Smoke test: LENGTH: no SP {}", i);
+            return next();
+        }
+        core::setLength(sps[i], arg(1, 6));
+        auto len = core::length(sps[i]);
+        log::info("Smoke test: LENGTH SP {}: {} tenths{}, most {}; auto part {} steps, asked for {}, reserve {}", sps[i]->id,
+            len.tenths, len.waits ? " (waits)" : "", len.most, sps[i]->handoff(), sps[i]->wanted, sps[i]->reserveSteps());
+        return next();
     }
     if (op == "rename") {
         auto nameAt = rest.find(':');

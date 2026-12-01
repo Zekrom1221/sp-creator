@@ -23,14 +23,33 @@ Result<T> textError(Result<T, file::FileError> res) {
     else return Ok(std::move(res).unwrap());
 }
 
+// The kind asp gives a system error (on Windows: asp's kindFromWinError); the temporary file not put in place has it too.
+Fault faultOf(file::FileError const& error) {
+    using Kind = asp::fs::ErrorKind;
+    if (error.value() == file::FileError::Unknown) return Fault::Other;
+    switch (error.m_error.kind()) {
+        case Kind::StorageFull:
+        case Kind::QuotaExceeded:
+        case Kind::FileTooLarge:
+        case Kind::WriteZero: return Fault::Full;
+        case Kind::PermissionDenied:
+        case Kind::ReadOnlyFilesystem: return Fault::NoAccess;
+        case Kind::ResourceBusy: return Fault::Busy;
+        case Kind::OutOfMemory: return Fault::Memory;
+        default: return Fault::Other;
+    }
+}
+
 }
 
 std::filesystem::path saveDir() {
     return Mod::get()->getSaveDir().toStdPath().unwrapOr(std::filesystem::path());
 }
 
-Result<ByteVector> readBinary(std::filesystem::path const& path) {
-    return textError(file::readBinary(pathOf(path)));
+Result<ByteVector> readBinary(std::filesystem::path const& path, Fault* fault) {
+    auto res = file::readBinary(pathOf(path));
+    if (res.isErr() && fault) *fault = faultOf(res.unwrapErr());
+    return textError(std::move(res));
 }
 
 Result<std::string> readString(std::filesystem::path const& path) {
@@ -49,8 +68,10 @@ Result<> writeString(std::filesystem::path const& path, std::string_view data) {
     return textError(file::writeString(pathOf(path), data));
 }
 
-Result<> writeBinarySafe(std::filesystem::path const& path, ByteSpan data) {
-    return textError(file::writeBinarySafe(pathOf(path), data));
+Result<> writeBinarySafe(std::filesystem::path const& path, ByteSpan data, Fault* fault) {
+    auto res = file::writeBinarySafe(pathOf(path), data);
+    if (res.isErr() && fault) *fault = faultOf(res.unwrapErr());
+    return textError(std::move(res));
 }
 
 Result<> writeStringSafe(std::filesystem::path const& path, std::string_view data) {

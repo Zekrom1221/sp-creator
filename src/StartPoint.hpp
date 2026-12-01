@@ -62,6 +62,25 @@ struct StartPoint {
     std::string name;           // given by the player, empty: shown by its position
     // Its startpos object in the level (main.cpp), at x: other mods that look for startposes find it.
     geode::Ref<StartPosObject> object;
+    // The run from further back the SP keeps (an SP of its own, the same handoff): the reserve its length can be set
+    // within (the SP list). What plays (cp, frames, inputs above) is its last part. It has a file of its own beside the
+    // SP's (Storage.cpp), read once it's needed (storage::loadReserve): till then only `reserveOnDisk` tells of it.
+    std::shared_ptr<StartPoint> reserve;
+    // The steps of the reserve in its file, which is the one in `reserve` if that's read; 0: none there, or the one in
+    // `reserve` isn't written yet.
+    int reserveOnDisk = 0;
+    // A length asked for in the SP list, in steps, that the next start from the SP takes (see plays()); 0: none.
+    int wanted = 0;
+    // Its reserve file was there but couldn't be read when the level was entered (another program holding it): left
+    // as it is, nothing known of it, till the level is entered again; its length isn't changed till then.
+    bool reserveUnread = false;
 
+    // The auto part's length, in steps (of 240 a second).
     int handoff() const { return static_cast<int>(frames.size()); }
+    bool hasReserve() const { return reserve || reserveOnDisk > 0; }
+    // The longest it can be.
+    int reserveSteps() const { return reserve ? reserve->handoff() : std::max(reserveOnDisk, handoff()); }
+    // What a start from the SP plays: for a longer length asked for, the reserve (the start of that length comes on
+    // the way, see main.cpp's cutAt).
+    StartPoint const& plays() const { return reserve && wanted > handoff() ? *reserve : *this; }
 };

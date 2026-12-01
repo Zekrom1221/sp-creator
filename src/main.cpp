@@ -86,6 +86,15 @@ struct Recording {
 // The auto part of the attempt, if it started from an SP.
 struct Playback {
     std::shared_ptr<StartPoint> sp;
+    // What it plays (StartPoint::plays()), a copy: on the way the SP may take on a new length. And where that length
+    // starts in it: the frame a checkpoint is taken at for it (takeCut), -1 for none.
+    std::shared_ptr<StartPoint const> data;
+    int cutAt = -1;
+    int cutFor = 0;  // the length asked for then (the SP list may ask for another meanwhile, from the pause menu)
+    // The SP from that checkpoint on (takeCut): it's the SP's at the handoff, if the auto part went on as the run did
+    // (keepCut): its largest drift from there, and the most it may be.
+    std::shared_ptr<StartPoint> cut;
+    float cutDrift = 0, cutMost = 0;
     int step = 0;          // physics steps played since the spawn
     double cursor = 0;     // the time they took, in steps: where in the SP's frames the player is
                            // (at 240 a second the same number)
@@ -155,6 +164,8 @@ struct Session {
     // Placed SPs not written yet: writing one takes ~10 ms, so it waits for a moment without gameplay
     // (restart, pause, quit) instead of stuttering right where the player pressed the key.
     std::vector<std::shared_ptr<StartPoint>> unsaved;
+    // Of them, the ones that couldn't be written, and why the player was told so.
+    std::unordered_map<std::shared_ptr<StartPoint>, disk::Fault> saveFaults;
     std::unordered_map<StartPosObject*, std::string> gameNames;  // what the SPs' objects are named in the game (nameSPObjects)
     PlayLayer* layer = nullptr;                    // the level it's of (none once it's been left)
 };
@@ -181,6 +192,21 @@ Playback g_play;
 
 float autoPartSeconds() {
     return static_cast<float>(Mod::get()->getSettingValue<double>("auto-part-length"));
+}
+
+// The run an SP keeps from further back than its auto part, which its length can be set within in the SP list (its
+// reserve): a second, or the auto part's length and 0.3 s if that's more. In steps; with its setting off, none (the
+// auto part's length).
+constexpr double RESERVE_SECONDS = 1.0, RESERVE_OVER = 0.3;
+
+bool keepsReserve() {
+    return Mod::get()->getSettingValue<bool>("auto-part-reserve");
+}
+
+int reserveSteps() {
+    double seconds = static_cast<double>(autoPartSeconds());
+    if (keepsReserve()) seconds = std::max(RESERVE_SECONDS, seconds + RESERVE_OVER);
+    return static_cast<int>(std::lround(seconds * STEPS_PER_SECOND));
 }
 
 bool blockInput() {
@@ -771,6 +797,8 @@ void choose(std::shared_ptr<StartPoint> sp, bool now = false) {
 
 Entry pastDeleted(StartPosObject* obj);
 
+void readReserveFor(std::shared_ptr<StartPoint> const& sp);
+
 // Before resetLevel. Whoever set the startpos last decides where the attempt starts: this mod, or
 // another mod's switcher, which may pick an SP's object too. Then the game's startpos retry path gets
 // the SP's checkpoint, or the level its own start back.
@@ -791,9 +819,10 @@ void applyActiveSP(PlayLayer* pl) {
     s.chosen = s.chosenNow = false;
     s.spawning = nullptr;
     if (s.active && s.active->object) {
+        readReserveFor(s.active);
         // The SP's checkpoint in its startpos's entry: the game's restart loads it.
         setStartPos(pl, s.active->object);
-        setCurrentCheckpoint(pl, s.active->cp);
+        setCurrentCheckpoint(pl, s.active->plays().cp);
         pl->m_isTestMode = true;
         s.ownTestMode = true;
         s.spawning = s.active;
@@ -823,12 +852,23 @@ void applyActiveSP(PlayLayer* pl) {
 // After resetLevel: the attempt spawned from the SP (and not from a practice checkpoint).
 void startPlayback(PlayLayer* pl) {
     auto sp = std::exchange(g_session.spawning, nullptr);
-    if (!sp || pl->m_startPosObject != sp->object || currentCheckpoint(pl) != sp->cp) return;
+    if (!sp || pl->m_startPosObject != sp->object || currentCheckpoint(pl) != sp->plays().cp) return;
     if (pl->m_checkpointArray->count() > 0) return;
     g_play.sp = sp;
+    auto data = std::make_shared<StartPoint>(sp->plays());
+    g_play.data = data;
     g_play.controlling = true;
-    log::info("SP {}: spawned, practice {}, test mode {}, level attempts {}, best {}%", sp->id,
-        pl->m_isPracticeMode, pl->m_isTestMode, pl->m_level->m_attempts.value(), pl->m_level->m_normalPercent.value());
+    // A length asked for (the SP list): its start comes on the way, there a checkpoint makes it the SP's.
+    if (sp->wanted > 0 && sp->wanted != sp->handoff()) {
+        int at = data->handoff() - sp->wanted;
+        if (at > 0 && at < data->handoff()) {
+            g_play.cutAt = at;
+            g_play.cutFor = sp->wanted;
+        }
+    }
+    log::info("SP {}: spawned, practice {}, test mode {}, level attempts {}, best {}%; auto part {} steps{}", sp->id,
+        pl->m_isPracticeMode, pl->m_isTestMode, pl->m_level->m_attempts.value(), pl->m_level->m_normalPercent.value(),
+        data->handoff(), g_play.cutAt >= 0 ? fmt::format(", a length of {} steps from its step {}", sp->wanted, g_play.cutAt) : "");
 }
 
 // Where a startpos at x is (the level's own, in the switcher), as the game counts the percent in a run from the
@@ -876,9 +916,12 @@ void holdAgain(PlayLayer* pl, StartPoint const& sp) {
 
 // Hands the buttons to the player, as they actually hold them, through `press` (inject by default).
 // `early`: they pressed in the auto part with control not blocked, and play on from here.
+void keepCut();
+
 void endAutoPart(PlayLayer* pl, bool early, geode::Function<void(int index, bool down)> press = {}) {
     auto& pb = g_play;
-    auto const& sp = *pb.sp;
+    auto const& sp = *pb.data;
+    auto const& tail = pb.sp->tail;
     pb.controlling = false;
     std::string changed;
     for (int i = 1; i < 7; i++) {
@@ -894,10 +937,11 @@ void endAutoPart(PlayLayer* pl, bool early, geode::Function<void(int index, bool
         pb = Playback{};
         return;
     }
-    int originalHits = (sp.tail.empty() ? sp.frames.back().hits : sp.tail.front().hits) - sp.frames.front().hits;
+    int originalHits = (tail.empty() ? sp.frames.back().hits : tail.front().hits) - sp.frames.front().hits;
     log::info("SP {}: handoff after {} steps; largest drift before guiding: x {:.3f}, y {:.3f}, camera {:.3f}; "
         "hits in the auto part {} (original run {})", sp.id, sp.handoff(), pb.autoX, pb.autoY, pb.autoCam,
         g_rec.hits, originalHits);
+    keepCut();
 }
 
 // Before a step of an attempt that started from an SP.
@@ -1003,11 +1047,175 @@ std::optional<Frame> recordedAt(std::vector<Frame> const& frames, double c, int 
     return between(frames[a], frames[b], (c - static_cast<double>(a)) / static_cast<double>(b - a));
 }
 
+std::string labelOf(std::shared_ptr<StartPoint> const& sp);
+int indexOf(std::shared_ptr<StartPoint> const& sp);
+
+// To be written when the level is left or restarted (saveUnsaved), once. Not one deleted meanwhile (the auto part
+// of an attempt from it plays on): written, it would be back.
+void markUnsaved(std::shared_ptr<StartPoint> const& sp) {
+    if (indexOf(sp) < 0) return;
+    auto& u = g_session.unsaved;
+    if (std::find(u.begin(), u.end(), sp) == u.end()) u.push_back(sp);
+}
+
+// What the SP plays, as an SP of its own: its reserve, when it has none (a length asked for is kept in the reserve's
+// file, and the SP can go back to its length then).
+std::shared_ptr<StartPoint> asReserve(StartPoint const& sp) {
+    auto whole = std::make_shared<StartPoint>();
+    whole->id = sp.id;
+    whole->cp = sp.cp;
+    whole->holds = sp.holds;
+    whole->pressed = sp.pressed;
+    whole->pressHolds = sp.pressHolds;
+    whole->frames = sp.frames;
+    whole->inputs = sp.inputs;
+    whole->x = sp.x;
+    whole->percent = sp.percent;
+    whole->spawnStep = sp.spawnStep;
+    return whole;
+}
+
+// A reserve no longer than what the SP plays, with no length asked for, gives nothing: it goes (its file with it).
+void dropIdleReserve(StartPoint& sp) {
+    if (sp.wanted != 0 || !sp.hasReserve() || sp.reserveSteps() > sp.handoff()) return;
+    sp.reserve = nullptr;
+    sp.reserveOnDisk = 0;
+}
+
+// The SP's reserve file is there but another program holds it: said once in a while, not at every move of the slider.
+void reserveBusy(std::shared_ptr<StartPoint> const& sp) {
+    static std::chrono::steady_clock::time_point told;
+    auto now = std::chrono::steady_clock::now();
+    if (told != std::chrono::steady_clock::time_point() && now - told < std::chrono::seconds(3)) return;
+    told = now;
+    notify(NotificationIcon::Warning, Msg::ReserveBusy, labelOf(sp));
+}
+
+// A start that takes on a longer length asked for plays the reserve: read from its file now if it isn't yet (the level
+// was entered since). One that can't be read leaves the SP as it is, without it; one held by another program plays the
+// SP as it is this time, and the next start tries again.
+void readReserveFor(std::shared_ptr<StartPoint> const& sp) {
+    if (!sp || sp->wanted <= sp->handoff() || sp->reserve) return;
+    bool readable = true;
+    sp->reserve = storage::loadReserve(*sp, &readable);
+    if (sp->reserve) return;
+    if (!readable) return reserveBusy(sp);
+    sp->wanted = 0;
+    sp->reserveOnDisk = 0;
+    markUnsaved(sp);
+    notify(NotificationIcon::Warning, Msg::ReserveUnreadable, labelOf(sp));
+}
+
+// A checkpoint taken in the auto part is only as good as the replay it's taken in (the plan's probe: in BPATA an auto
+// part from further back got another speed, and the player was 11-16 units ahead of the run there, where the
+// replays that went right were 1-2 steps off at most): one this many of the run's steps off isn't taken.
+constexpr float CUT_STEPS_OFF = 3.f;
+// The least that is, where the run hardly moves on in a step.
+constexpr float CUT_MIN_OFF = 2.f;
+// Nor kept, if the auto part goes on drifting from there more than this many steps of the run (its replay from that
+// checkpoint would: in BPATA that speed took the player 40-70 units off by the handoff, where SPs that go right drift
+// 4-8 at most).
+constexpr float CUT_DRIFT_STEPS = 5.f;
+constexpr float CUT_MIN_DRIFT = 8.f;
+
+// The SP's length asked for stays what it plays: its auto part doesn't go there as the player's run did.
+void lengthNotTaken(std::shared_ptr<StartPoint> const& sp) {
+    if (indexOf(sp) < 0) return;
+    sp->wanted = 0;
+    dropIdleReserve(*sp);
+    markUnsaved(sp);
+    notify(NotificationIcon::Warning, Msg::LengthNotChanged, labelOf(sp));
+}
+
+// In the auto part, at the start of a length asked for (Playback::cutAt), after the inputs of the step: the SP from
+// here on, if the player is where the run had them (else it keeps the length it had). It's the SP's at the handoff
+// (keepCut).
+void takeCut(PlayLayer* pl) {
+    auto& pb = g_play;
+    auto sp = pb.sp;
+    auto const& from = *pb.data;
+    int f = std::exchange(pb.cutAt, -1);
+    int n = from.handoff();
+    if (indexOf(sp) < 0) return;
+    if (sp->wanted != pb.cutFor) {
+        log::info("SP {}: another length asked for since the start ({} steps, then {}): none taken", sp->id, sp->wanted,
+            pb.cutFor);
+        return;
+    }
+    auto now = captureFrame(pl);
+    auto const& rec = from.frames[f];
+    float stepX = std::abs(from.frames[std::min(f + 1, n - 1)].x - rec.x);
+    if (stepX == 0.f && f > 0) stepX = std::abs(rec.x - from.frames[f - 1].x);
+    float off = std::abs(now.x - rec.x);
+    float most = std::max(CUT_STEPS_OFF * stepX, CUT_MIN_OFF);
+    CheckpointObject* cp = off <= most && now.dual == rec.dual ? pl->createCheckpoint() : nullptr;
+    if (!cp) {
+        log::warn("SP {}: no length of {} steps: at its start the player is {:.2f} off the run (up to {:.2f}), dual {} "
+            "(the run {})", sp->id, sp->wanted, off, most, now.dual, rec.dual);
+        return lengthNotTaken(sp);
+    }
+    auto pressed = [](PlayerObject* p) { return p ? Pressed{p->m_jumpBuffered, p->m_stateRingJump} : Pressed{}; };
+    auto cut = std::make_shared<StartPoint>();
+    cut->cp = cp;
+    cut->holds = g_rec.holds;
+    cut->pressed = {pressed(pl->m_player1), pressed(pl->m_player2)};
+    cut->frames.assign(from.frames.begin() + f, from.frames.end());
+    // Those not in yet: the checkpoint and the holds have the others.
+    for (size_t i = pb.nextInput; i < from.inputs.size(); i++) {
+        auto in = from.inputs[i];
+        in.step = std::max(0, in.step - f);
+        cut->inputs.push_back(in);
+    }
+    cut->spawnStep = from.spawnStep + f;
+    pb.cut = cut;
+    pb.cutDrift = 0;
+    pb.cutMost = std::max(CUT_DRIFT_STEPS * stepX, CUT_MIN_DRIFT);
+    log::info("SP {}: a checkpoint for {} steps taken at step {} of {}, the player {:.2f} off the run there", sp->id,
+        cut->handoff(), f, n, off);
+}
+
+// At the handoff: the checkpoint takeCut took is the SP's from now on, if the auto part went on as the run did (else it
+// keeps the length it had).
+void keepCut() {
+    auto& pb = g_play;
+    auto sp = pb.sp;
+    auto cut = std::exchange(pb.cut, nullptr);
+    // Deleted meanwhile (from the SP list, paused in the auto part): nothing to keep.
+    if (!cut || !sp || indexOf(sp) < 0) return;
+    if (sp->wanted != pb.cutFor) {
+        log::info("SP {}: another length asked for since the start ({} steps, then {}): none taken", sp->id, sp->wanted,
+            pb.cutFor);
+        return;
+    }
+    if (pb.cutDrift > pb.cutMost) {
+        log::warn("SP {}: no length of {} steps: from its start the auto part drifted {:.2f} off the run (up to {:.2f})",
+            sp->id, sp->wanted, pb.cutDrift, pb.cutMost);
+        return lengthNotTaken(sp);
+    }
+    // An SP that played all it keeps (one of 1.0.0 among them): that's its reserve from now on. One in its file, unread,
+    // stays there.
+    if (!sp->hasReserve()) sp->reserve = asReserve(*sp);
+    sp->cp = cut->cp;
+    sp->holds = cut->holds;
+    sp->pressed = cut->pressed;
+    sp->pressHolds = false;
+    sp->frames = std::move(cut->frames);
+    sp->inputs = std::move(cut->inputs);
+    sp->spawnStep = cut->spawnStep;
+    sp->wanted = 0;
+    markUnsaved(sp);
+    log::info("SP {}: auto part {} steps from now on; it drifted {:.2f} off the run from there", sp->id, sp->handoff(),
+        pb.cutDrift);
+}
+
 // `unit`: the step's time in steps (stepUnit). The auto part goes by time: at the game's own rate step k plays
 // frame k, at another the frames go by as fast as the time does.
 void playStep(PlayLayer* pl, double unit) {
     auto& pb = g_play;
-    auto const& sp = *pb.sp;
+    // Kept by this function's own reference: endAutoPart may let go of the playback.
+    auto data = pb.data;
+    auto const& sp = *data;
+    auto const& tail = pb.sp->tail;
     int k = pb.step++;
     double c = pb.cursor;
     pb.cursor += unit;
@@ -1025,6 +1233,10 @@ void playStep(PlayLayer* pl, double unit) {
         int i = static_cast<int>(std::lround(c));
         bool whole = std::abs(c - i) < SAME_TIME;
         trackDiff(now, sp.frames, std::min(i, n - 1), pb.autoX, pb.autoY, pb.autoCam);
+        if (pb.cut) {
+            float y = 0, cam = 0;
+            trackDiff(now, sp.frames, std::min(i, n - 1), pb.cutDrift, y, cam);
+        }
         if (k == 0) holdAgain(pl, sp);
         // Back on the recorded path every step, in case the replay drifts. Not to a frame recorded before the game
         // had moved the player on (its x is the frame before's; see trackDiff): that would put the player a step
@@ -1048,16 +1260,18 @@ void playStep(PlayLayer* pl, double unit) {
             auto const& in = sp.inputs[pb.nextInput++];
             inject(pl, holdIndex(in.button, in.p1), in.down);
         }
+        // There, as the recording takes its checkpoints: after the inputs of the step, before the game's step.
+        if (pb.cutAt >= 0 && c + SAME_TIME >= pb.cutAt) takeCut(pl);
         return;
     }
     if (pb.controlling) endAutoPart(pl, false);
     long t = std::lround(c - n);
-    if (t >= 0 && static_cast<size_t>(t) < sp.tail.size()) {
-        trackDiff(now, sp.tail, static_cast<size_t>(t), pb.tailX, pb.tailY, pb.tailCam);
+    if (t >= 0 && static_cast<size_t>(t) < tail.size()) {
+        trackDiff(now, tail, static_cast<size_t>(t), pb.tailX, pb.tailY, pb.tailCam);
         return;
     }
     log::info("SP {}: {} steps after the handoff, largest difference from the original run: x {:.3f}, y {:.3f}, camera {:.3f}",
-        sp.id, sp.tail.size(), pb.tailX, pb.tailY, pb.tailCam);
+        sp.id, tail.size(), pb.tailX, pb.tailY, pb.tailCam);
     pb = Playback{};
 }
 
@@ -1100,8 +1314,8 @@ void recordStep(PlayLayer* pl) {
     // Every CHECKPOINT_INTERVAL steps of time: at the first step at or past each multiple of it (at the game's own
     // rate the step numbers themselves).
     if (std::fmod(r.clock + SAME_TIME, CHECKPOINT_INTERVAL) < g_stepUnit) takeSnapshot(pl);
-    // Frames spanning `keep` steps of time.
-    double keep = std::ceil(autoPartSeconds() * STEPS_PER_SECOND) + CHECKPOINT_INTERVAL + 2;
+    // Frames spanning `keep` steps of time: an SP's reserve.
+    double keep = reserveSteps() + CHECKPOINT_INTERVAL + 2;
     while (r.clock - r.times.front() > keep - 1 + SAME_TIME) {
         r.frames.pop_front();
         r.times.pop_front();
@@ -1230,6 +1444,49 @@ bool canSwitchPaused(PlayLayer* pl) {
     return true;
 }
 
+// The last hidden checkpoint of the attempt taken at `clock` or before, with its frames still kept.
+Snapshot const* snapshotBefore(double clock) {
+    auto const& r = g_rec;
+    for (auto it = r.snapshots.rbegin(); it != r.snapshots.rend(); ++it) {
+        if (it->clock <= clock + SAME_TIME && it->step >= r.firstStep) return &*it;
+    }
+    return nullptr;
+}
+
+// An SP's run from the checkpoint `snap` till the player takes control (step `now`, at `nowClock`): what it plays.
+std::shared_ptr<StartPoint> spFrom(Snapshot const& snap, int now, double nowClock) {
+    auto const& r = g_rec;
+    auto sp = std::make_shared<StartPoint>();
+    sp->cp = snap.cp;
+    sp->holds = snap.holds;
+    sp->pressed = snap.pressed;
+    // An SP keeps its time in steps of 240 a second, whatever rate it was placed at: a frame a step from the spawn
+    // till the handoff (at the game's own rate the recorded frames themselves), inputs at the steps they go in
+    // before. The file is the same at any rate.
+    sp->spawnStep = static_cast<int>(std::lround(snap.clock));
+    int count = static_cast<int>(std::ceil(nowClock - snap.clock - SAME_TIME));
+    std::vector<size_t> inputFrames;  // the frames the inputs went in before
+    for (auto const& in : r.inputs) {
+        if (in.seq < snap.inputSeq || in.step >= now) continue;
+        auto rel = in;
+        size_t frame = static_cast<size_t>(in.step - r.firstStep);
+        inputFrames.push_back(frame);
+        rel.step = std::min(count - 1, static_cast<int>(std::ceil(r.times[frame] - snap.clock - SAME_TIME)));
+        sp->inputs.push_back(rel);
+    }
+    std::sort(inputFrames.begin(), inputFrames.end());
+    auto inputBy = [&](size_t a, size_t b) {
+        auto it = std::upper_bound(inputFrames.begin(), inputFrames.end(), a);
+        return it != inputFrames.end() && *it <= b;
+    };
+    size_t from = static_cast<size_t>(snap.step - r.firstStep);
+    for (int k = 0; k < count; k++) {
+        Frame const& before = k > 0 ? sp->frames.back() : r.frames[from];
+        sp->frames.push_back(frameAt(r.frames, r.times, from, snap.clock + k, before, inputBy));
+    }
+    return sp;
+}
+
 bool placeSP() {
     auto pl = PlayLayer::get();
     if (!canUseKeys(pl) || pl->m_player1->m_isDead) return false;
@@ -1257,48 +1514,24 @@ bool placeSP() {
     int now = r.step;
     double nowClock = r.clock;
     int autoSteps = static_cast<int>(std::lround(autoPartSeconds() * STEPS_PER_SECOND));
-    Snapshot const* snap = nullptr;
-    for (auto it = r.snapshots.rbegin(); it != r.snapshots.rend(); ++it) {
-        if (it->clock <= nowClock - autoSteps + SAME_TIME && it->step >= r.firstStep) {
-            snap = &*it;
-            break;
-        }
-    }
+    Snapshot const* snap = snapshotBefore(nowClock - autoSteps);
     if (!snap) {
         notify(NotificationIcon::Warning, Msg::TooEarly, autoPartSeconds());
         return true;
     }
-    auto sp = std::make_shared<StartPoint>();
+    auto sp = spFrom(*snap, now, nowClock);
     sp->id = g_session.nextId++;
-    sp->cp = snap->cp;
-    sp->holds = snap->holds;
-    sp->pressed = snap->pressed;
-    // An SP keeps its time in steps of 240 a second, whatever rate it was placed at: a frame a step from the spawn
-    // till the handoff (at the game's own rate the recorded frames themselves), inputs at the steps they go in
-    // before. The file is the same at any rate.
-    sp->spawnStep = static_cast<int>(std::lround(snap->clock));
-    int count = static_cast<int>(std::ceil(nowClock - snap->clock - SAME_TIME));
-    std::vector<size_t> inputFrames;  // the frames the inputs went in before
-    for (auto const& in : r.inputs) {
-        if (in.seq < snap->inputSeq || in.step >= now) continue;
-        auto rel = in;
-        size_t frame = static_cast<size_t>(in.step - r.firstStep);
-        inputFrames.push_back(frame);
-        rel.step = std::min(count - 1, static_cast<int>(std::ceil(r.times[frame] - snap->clock - SAME_TIME)));
-        sp->inputs.push_back(rel);
-    }
-    std::sort(inputFrames.begin(), inputFrames.end());
-    auto inputBy = [&](size_t a, size_t b) {
-        auto it = std::upper_bound(inputFrames.begin(), inputFrames.end(), a);
-        return it != inputFrames.end() && *it <= b;
-    };
-    size_t from = static_cast<size_t>(snap->step - r.firstStep);
-    for (int k = 0; k < count; k++) {
-        Frame const& before = k > 0 ? sp->frames.back() : r.frames[from];
-        sp->frames.push_back(frameAt(r.frames, r.times, from, snap->clock + k, before, inputBy));
-    }
     sp->x = pl->m_player1->m_position.x;
     sp->percent = pl->getCurrentPercent();
+    // The reserve, from as far back as there's a checkpoint for if not that far (the attempt's first).
+    Snapshot const* back = snapshotBefore(nowClock - reserveSteps());
+    if (!back && !r.snapshots.empty() && r.snapshots.front().step >= r.firstStep) back = &r.snapshots.front();
+    if (back && back->clock < snap->clock - SAME_TIME) {
+        sp->reserve = spFrom(*back, now, nowClock);
+        sp->reserve->id = sp->id;
+        sp->reserve->x = sp->x;
+        sp->reserve->percent = sp->percent;
+    }
 
     auto& sps = g_session.sps;
     auto at = std::upper_bound(sps.begin(), sps.end(), sp->x, [](float x, auto const& o) { return x < o->x; });
@@ -1310,8 +1543,9 @@ bool placeSP() {
     r.tailLast.reset();
     g_session.unsaved.push_back(sp);
     notify(NotificationIcon::Success, Msg::Placed, activeLabel());
-    log::info("SP {} placed at x {:.1f} ({:.2f}%): spawn from step {}, auto part {} steps, {} inputs, practice {}",
-        sp->id, sp->x, sp->percent, snap->step, sp->handoff(), sp->inputs.size(), pl->m_isPracticeMode);
+    log::info("SP {} placed at x {:.1f} ({:.2f}%): spawn from step {}, auto part {} steps, {} inputs, practice {}; "
+        "reserve {} steps", sp->id, sp->x, sp->percent, snap->step, sp->handoff(), sp->inputs.size(), pl->m_isPracticeMode,
+        sp->reserveSteps());
     if (std::abs((nowClock - snap->clock) - (now - snap->step)) > SAME_TIME) {
         log::info("SP {}: placed at {:.1f} steps a second ({} steps of the run since the spawn), kept at 240", sp->id,
             (now - snap->step) / (nowClock - snap->clock) * STEPS_PER_SECOND, now - snap->step);
@@ -1319,15 +1553,55 @@ bool placeSP() {
     return true;
 }
 
-void saveUnsaved() {
-    for (auto const& sp : g_session.unsaved) storage::save(*sp);
-    g_session.unsaved.clear();
+Msg faultMsg(disk::Fault fault) {
+    switch (fault) {
+        case disk::Fault::Full: return Msg::FaultFull;
+        case disk::Fault::NoAccess: return Msg::FaultNoAccess;
+        case disk::Fault::Busy: return Msg::FaultBusy;
+        case disk::Fault::Memory: return Msg::FaultMemory;
+        case disk::Fault::Other: break;
+    }
+    return Msg::FaultOther;
+}
+
+// An SP that can't be written stays unsaved, tried again at the next moment without gameplay. The player is told why
+// once (again if the reason changes), and on `leaving` the level: a new SP is gone then, one saved before stays as it
+// was (its file is whole: writeSPFile).
+void saveUnsaved(bool leaving = false) {
+    auto& s = g_session;
+    std::vector<std::shared_ptr<StartPoint>> failed, told;
+    auto why = disk::Fault::Other;
+    size_t kept = 0;
+    for (auto const& sp : s.unsaved) {
+        auto fault = disk::Fault::Other;
+        if (storage::save(*sp, &fault)) continue;
+        failed.push_back(sp);
+        auto known = s.saveFaults.find(sp);
+        if (!leaving && known != s.saveFaults.end() && known->second == fault) continue;
+        if (told.empty()) why = fault;
+        s.saveFaults[sp] = fault;
+        told.push_back(sp);
+        if (storage::onDisk(*sp)) kept++;
+    }
+    std::erase_if(s.saveFaults, [&](auto const& e) { return std::find(failed.begin(), failed.end(), e.first) == failed.end(); });
+    s.unsaved = std::move(failed);
+    if (told.empty()) return;
+    auto reason = std::string(text::tr(faultMsg(why)));
+    auto error = NotificationIcon::Error;
+    if (!leaving) {
+        if (told.size() == 1) notify(error, Msg::NotSaved, labelOf(told[0]), reason);
+        else notify(error, Msg::SomeNotSaved, told.size(), reason);
+    }
+    else if (told.size() == 1) notify(error, kept ? Msg::NotSavedKept : Msg::NotSavedLost, labelOf(told[0]), reason);
+    else if (kept == 0) notify(error, Msg::SomeNotSavedLost, told.size(), reason);
+    else if (kept == told.size()) notify(error, Msg::SomeNotSavedKept, told.size(), reason);
+    else notify(error, Msg::SomeNotSavedBoth, told.size(), reason);
 }
 
 // What leaving the level takes, while its objects still exist (checkpoints point into them): from onQuit, or when it
 // was left some other way (leftWithoutQuit).
 void leaveLevel() {
-    saveUnsaved();
+    saveUnsaved(true);
     storage::leave();
     g_play = Playback{};
     g_rec = Recording{};
@@ -1646,6 +1920,55 @@ double autoPartSeconds() {
     return ::autoPartSeconds();
 }
 
+// Tenths of a second in `steps`, rounded down (a length of whole tenths at another tick rate may come out a step
+// short).
+int tenthsOf(int steps) {
+    return (steps + 2) / (STEPS_PER_SECOND / 10);
+}
+
+Length length(SP const& sp) {
+    if (!sp) return {};
+    return {tenthsOf(sp->wanted > 0 ? sp->wanted : sp->handoff()), tenthsOf(sp->reserveSteps()), sp->wanted > 0,
+        sp->reserveUnread};
+}
+
+void setLength(SP const& sp, int tenths) {
+    if (!sp) return;
+    // Its reserve file not read at the level's entry: nothing changes till it is (a new reserve would take its place).
+    if (sp->reserveUnread) return reserveBusy(sp);
+    int most = tenthsOf(sp->reserveSteps());
+    tenths = std::clamp(tenths, std::min(MIN_LENGTH, most), most);
+    if (tenths >= most && sp->reserveSteps() > sp->handoff()) {
+        // All of the reserve: there already, nothing to take on the way. It plays it from now on, and keeps no other.
+        bool readable = true;
+        if (!sp->reserve) sp->reserve = storage::loadReserve(*sp, &readable);
+        if (!sp->reserve && !readable) return reserveBusy(sp);
+        if (auto whole = sp->reserve) {
+            sp->cp = whole->cp;
+            sp->holds = whole->holds;
+            sp->pressed = whole->pressed;
+            sp->pressHolds = whole->pressHolds;
+            sp->frames = whole->frames;
+            sp->inputs = whole->inputs;
+            sp->spawnStep = whole->spawnStep;
+        }
+        else ::notify(NotificationIcon::Warning, Msg::ReserveUnreadable, labelOf(sp));
+        sp->reserve = nullptr;
+        sp->reserveOnDisk = 0;
+        sp->wanted = 0;
+    }
+    else if (tenths == tenthsOf(sp->handoff())) sp->wanted = 0;
+    else {
+        // Kept in the reserve's file till its next start: one without a reserve gets one, itself as it is.
+        if (!sp->hasReserve()) sp->reserve = asReserve(*sp);
+        sp->wanted = tenths * (STEPS_PER_SECOND / 10);
+    }
+    dropIdleReserve(*sp);
+    markUnsaved(sp);
+    log::info("SP {}: length {} s asked for: auto part {} steps, {} asked for, reserve {} steps", sp->id, tenths / 10.0,
+        sp->handoff(), sp->wanted, sp->reserveSteps());
+}
+
 std::pair<double, double> autoPartRange() {
     double lo = 0.2, hi = 2.0;
     if (auto setting = geode::cast::typeinfo_pointer_cast<FloatSettingV3>(Mod::get()->getSetting("auto-part-length"))) {
@@ -1681,8 +2004,8 @@ ImportResult import(std::vector<Incoming> const& files, Replace replace) {
     if (!pl || files.empty()) return out;
     auto& s = g_session;
     saveUnsaved();
-    std::vector<ByteSpan> bytes;
-    for (auto const& f : files) bytes.push_back(f.file);
+    std::vector<storage::NewSP> bytes;
+    for (auto const& f : files) bytes.push_back({f.file, f.reserve});
     auto added = storage::add(bytes, s.nextId);
     for (auto const& sp : added) (sp ? out.added : out.failed)++;
     // Nothing came in: the level's SPs stay, even when replacing.
@@ -2203,7 +2526,7 @@ class $modify(SPCPlayLayer, PlayLayer) {
                 if (g_rec.hits <= 3) {
                     log::warn("SP {}: hit object {} at {:.1f},{:.1f} in the auto part, step {} of {}: no death", g_play.sp->id,
                         object ? object->m_objectID : 0, object ? object->getPositionX() : 0.f,
-                        object ? object->getPositionY() : 0.f, g_play.step, g_play.sp->handoff());
+                        object ? object->getPositionY() : 0.f, g_play.step, g_play.data ? g_play.data->handoff() : 0);
                 }
                 return;
             }

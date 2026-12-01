@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Disk.hpp"
 #include "StartPoint.hpp"
 #include "Text.hpp"
 
@@ -125,14 +126,30 @@ namespace storage {
     // The startposes back in m_objects for good, and let go of, if they're `pl`'s (it's going; a level entered
     // in its place may have hidden its own already).
     void unhide(PlayLayer* pl);
-    // Do nothing in a level whose SPs can't be saved; failures go to the log.
-    bool save(StartPoint const& sp);
+    // Do nothing in a level whose SPs can't be saved; failures go to the log, and why to `fault`. Its reserve too
+    // (StartPoint::reserve), in a file of its own: written when it's new, the length asked for changed in it, gone
+    // with the reserve.
+    bool save(StartPoint& sp, disk::Fault* fault = nullptr);
+    // The SP's reserve, checkpoint and all, from its file (StartPoint::reserveOnDisk): null if it can't be read (in the
+    // log), or the SP has none there. `readable` false: the file is there but can't be read now (another program
+    // holding it), not damaged or gone.
+    std::shared_ptr<StartPoint> loadReserve(StartPoint const& sp, bool* readable = nullptr);
+    // The SP's reserve file as saved (for a version, an export), empty if it has none or it isn't of the SP.
+    geode::ByteVector reserveFileOf(StartPoint const& sp);
+    // Its file is there: it was saved before.
+    bool onDisk(StartPoint const& sp);
     void saveNames(std::vector<std::shared_ptr<StartPoint>> const& sps);
-    // False if its file couldn't be deleted (in the log).
+    // False if its file couldn't be deleted (in the log). Its reserve file goes too.
     bool remove(StartPoint const& sp);
 #ifdef SPC_SMOKE
     // Smoke test: deletes the level's SP folder and its versions.
     void removeAll();
+    // Smoke test: on, a folder (not empty) where SP `id`'s file is first written, which fails it (no access, as with
+    // a file the player can't write); off, gone.
+    void blockSave(int id, bool on);
+    // Smoke test: on, SP `id`'s reserve file held open with no sharing, as another program may (it can't be read,
+    // replaced or deleted); off, let go.
+    void holdReserve(int id, bool on);
 #endif
     // The level is left: its folder goes if nothing is kept for it, no SPs and no versions (with versions,
     // their "for an older level version" comes from its level.json). Versions without SPs go too. The hidden
@@ -177,9 +194,15 @@ namespace storage {
     size_t unpackedSize(geode::ByteSpan file);
     // Content of the SP's saved file, as in Header; 0 if it can't be read.
     uint64_t contentOf(StartPoint const& sp);
+    // An SP file to add, with its reserve file (reserveFileOf), if it has one.
+    struct NewSP {
+        geode::ByteSpan file;
+        geode::ByteSpan reserve;
+    };
     // SP files (passed through readHeader) loaded and saved under ids from `nextId` on: an SP per file,
-    // null where it didn't work (in the log). Reads the checkpoints.
-    std::vector<std::shared_ptr<StartPoint>> add(std::vector<geode::ByteSpan> const& files, int& nextId);
+    // null where it didn't work (in the log). Reads the checkpoints, not the reserves' (a reserve not of its SP's run
+    // is left out).
+    std::vector<std::shared_ptr<StartPoint>> add(std::vector<NewSP> const& files, int& nextId);
     // What put SPs into a version: "Replace all" or deleting them (setAside), or load() for another version
     // of the level.
     enum class AsideFor { Replace, Delete, OtherLevelVersion };
@@ -209,6 +232,7 @@ namespace storage {
     struct VersionSP {
         geode::ByteVector file;
         std::string name;
+        geode::ByteVector reserve;  // its reserve file (see reserveFileOf), empty: none
     };
     // A version's SP files (to pass through readHeader), with their names. Only of a version that fits.
     geode::Result<std::vector<VersionSP>> readVersion(Version const& version);

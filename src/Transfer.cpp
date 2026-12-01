@@ -29,6 +29,8 @@ namespace {
 
 constexpr char PACK_MAGIC[8] = {'S', 'P', 'C', 'P', 'A', 'C', 'K', 0};
 constexpr int PACK_FORMAT = 1;
+// With reserves (see Transfer.hpp).
+constexpr int PACK_FORMAT_RESERVES = 2;
 // Far above what SP files take (BPATA: 7 SPs, 1.7 MB): a file this big is something else.
 constexpr size_t MAX_PACK_SIZE = 128 * 1024 * 1024;
 constexpr size_t MAX_MANIFEST_SIZE = 1024 * 1024;
@@ -215,10 +217,10 @@ Result<> checkLevel(matjson::Value const& level, storage::LevelInfo const& open)
     return Ok();
 }
 
-// The items of SP files (with their names) for the open level, against its SPs; `from` for the log. Those past
-// `maxUnpacked` (unpacked, see storage::unpackedSize) aren't read: they count as damaged.
-transfer::Pack collect(std::vector<ByteVector>& files, std::vector<std::string> const& names, std::string const& from,
-    uint64_t maxUnpacked) {
+// The items of SP files (with their names and reserve files) for the open level, against its SPs; `from` for the log.
+// Those past `maxUnpacked` (unpacked, see storage::unpackedSize) aren't read: they count as damaged.
+transfer::Pack collect(std::vector<ByteVector>& files, std::vector<ByteVector>& reserves, std::vector<std::string> const& names,
+    std::string const& from, uint64_t maxUnpacked) {
     auto const& own = core::sps();
     // The level's SPs by content, to see which the file holds; all of them on disk first.
     core::saveAll();
@@ -241,6 +243,7 @@ transfer::Pack collect(std::vector<ByteVector>& files, std::vector<std::string> 
         transfer::Item item;
         item.header = header.unwrap();
         item.file = std::move(files[f]);
+        if (f < reserves.size()) item.reserve = std::move(reserves[f]);
         if (f < names.size()) item.name = text::cleanName(names[f]);
         item.repeated = !seen.insert(item.header.content).second;
         item.here = owned.contains(item.header.content);
@@ -307,7 +310,8 @@ Result<Raw> split(ByteSpan bytes) {
     Raw raw{std::move(parsed).unwrap()};
     while (at < bytes.size()) {
         auto file = next(MAX_SP_FILE_SIZE);
-        if (!file || raw.files.size() >= MAX_ITEMS) return Err(fmt::format("cut off in SP {}", raw.files.size() + 1));
+        // Up to MAX_ITEMS SPs, each with a reserve file (open() counts the SPs).
+        if (!file || raw.files.size() >= 2 * MAX_ITEMS) return Err(fmt::format("cut off in part {}", raw.files.size() + 1));
         raw.files.emplace_back(file->begin(), file->end());
     }
     return Ok(std::move(raw));
@@ -318,27 +322,62 @@ Result<ByteVector> pack(std::vector<core::SP> const& sps, int& packed) {
     auto level = storage::level();
     if (!level) return fail(storage::offMsg());
     core::saveAll();
-    Raw raw;
-    auto entries = matjson::Value::array();
+    struct Packed {
+        ByteVector file, reserve;
+        matjson::Value entry;
+    };
+    std::vector<Packed> parts;
+    size_t reserves = 0;
     for (auto const& sp : sps) {
         auto bytes = storage::fileOf(*sp);
         if (bytes.isErr()) {
             log::error("Export: SP {} left out: {}", sp->id, bytes.unwrapErr());
             continue;
         }
-        raw.files.push_back(std::move(bytes).unwrap());
-        entries.push(matjson::makeObject({{"name", sp->name}, {"percent", sp->percent}}));
+        Packed part{std::move(bytes).unwrap(), storage::reserveFileOf(*sp),
+            matjson::makeObject({{"name", sp->name}, {"percent", sp->percent}})};
+        if (!part.reserve.empty()) reserves++;
+        parts.push_back(std::move(part));
         packed++;
     }
     if (packed == 0) return fail(Msg::ExportFailed);
-    raw.manifest = matjson::makeObject({
-        {"mod", Mod::get()->getID()},
-        {"format", PACK_FORMAT},
-        {"version", Mod::get()->getVersion().toVString()},
-        {"level", matjson::makeObject({{"key", level->key}, {"name", level->name}, {"identity", level->identity}})},
-        {"sps", entries},
-    });
-    return Ok(join(raw));
+    auto joined = [&](bool withReserves) {
+        Raw raw;
+        auto entries = matjson::Value::array();
+        bool any = false;
+        for (auto const& part : parts) {
+            auto entry = part.entry;
+            raw.files.push_back(part.file);
+            if (withReserves && !part.reserve.empty()) {
+                raw.files.push_back(part.reserve);
+                entry["reserve"] = true;
+                any = true;
+            }
+            entries.push(std::move(entry));
+        }
+        raw.manifest = matjson::makeObject({
+            {"mod", Mod::get()->getID()},
+            {"format", any ? PACK_FORMAT_RESERVES : PACK_FORMAT},
+            {"version", Mod::get()->getVersion().toVString()},
+            {"level", matjson::makeObject({{"key", level->key}, {"name", level->name}, {"identity", level->identity}})},
+            {"sps", entries},
+        });
+        return join(raw);
+    };
+    auto bytes = joined(true);
+    // Too big to import with them (their checkpoints double it): the SPs without their reserves.
+    if (reserves > 0 && bytes.size() > MAX_PACK_SIZE) {
+        log::warn("Export: {} MB with reserves, past what a file may hold: without them", bytes.size() / (1024 * 1024));
+        reserves = 0;
+        bytes = joined(false);
+    }
+    // Past what an import takes even so: not made.
+    if (bytes.size() > MAX_PACK_SIZE) {
+        log::error("Export: {} MB, past what a file may hold", bytes.size() / (1024 * 1024));
+        return fail(Msg::PackTooBig);
+    }
+    log::info("Export: {} SPs, {} with reserves", packed, reserves);
+    return Ok(std::move(bytes));
 }
 
 Result<Pack> open(std::filesystem::path const& path) {
@@ -372,27 +411,39 @@ Result<Pack> open(std::filesystem::path const& path) {
         auto& files = raw.unwrap().files;
         if (!manifest.isObject() || manifest["mod"].asString().unwrapOr("") != Mod::get()->getID()) return fail(Msg::NotAPack);
         auto format = manifest["format"].asInt().unwrapOr(0);
-        if (format != PACK_FORMAT) return fail(format > PACK_FORMAT ? Msg::NewerFormat : Msg::NotAPack);
+        if (format != PACK_FORMAT && format != PACK_FORMAT_RESERVES) {
+            return fail(format > PACK_FORMAT_RESERVES ? Msg::NewerFormat : Msg::NotAPack);
+        }
         GEODE_UNWRAP(checkLevel(manifest["level"], *level));
 
+        // Each SP's file, then in format 2 its reserve file if pack.json says it has one.
         auto const& list = manifest["sps"];
-        if (!list.isArray() || list.size() != files.size()) return fail(Msg::PackDamaged);
+        if (!list.isArray() || list.size() > MAX_ITEMS) return fail(Msg::PackDamaged);
+        std::vector<ByteVector> sps, reserves;
         std::vector<std::string> names;
-        for (size_t f = 0; f < files.size(); f++) names.push_back(list[f]["name"].asString().unwrapOr(""));
+        size_t part = 0;
+        for (size_t i = 0; i < list.size(); i++) {
+            bool reserve = format == PACK_FORMAT_RESERVES && list[i]["reserve"].asBool().unwrapOr(false);
+            if (part + (reserve ? 2 : 1) > files.size()) return fail(Msg::PackDamaged);
+            sps.push_back(std::move(files[part++]));
+            reserves.push_back(reserve ? std::move(files[part++]) : ByteVector());
+            names.push_back(list[i]["name"].asString().unwrapOr(""));
+        }
+        if (part != files.size()) return fail(Msg::PackDamaged);
         // SPs of GD 2.2081: as this game's files (those that can't be stay as they are, and come out damaged).
         auto const& identity = manifest["level"]["identity"];
         if (storage::fits2081(identity)) {
             auto key = manifest["level"]["key"].asString().unwrapOr("");
-            auto converted = storage::convertFiles2081(identity, std::string(levelPart(key)), files);
+            auto converted = storage::convertFiles2081(identity, std::string(levelPart(key)), sps);
             int done = 0;
-            for (size_t f = 0; f < files.size(); f++) {
+            for (size_t f = 0; f < sps.size(); f++) {
                 if (!converted[f]) continue;
-                files[f] = std::move(*converted[f]);
+                sps[f] = std::move(*converted[f]);
                 done++;
             }
-            log::info("Import: {}: {} of {} SPs of GD 2.2081 converted", disk::pathString(path), done, files.size());
+            log::info("Import: {}: {} of {} SPs of GD 2.2081 converted", disk::pathString(path), done, sps.size());
         }
-        auto pack = collect(files, names, disk::pathString(path), MAX_UNPACKED);
+        auto pack = collect(sps, reserves, names, disk::pathString(path), MAX_UNPACKED);
         if (pack.items.empty()) return fail(Msg::PackDamaged);
         return Ok(std::move(pack));
     } catch (std::exception const& e) {
@@ -422,14 +473,15 @@ Result<Pack> openVersion(storage::Version const& version) {
         }
         sps = std::move(read).unwrap();
     }
-    std::vector<ByteVector> files;
+    std::vector<ByteVector> files, reserves;
     std::vector<std::string> names;
     for (auto& sp : sps) {
         files.push_back(std::move(sp.file));
         names.push_back(std::move(sp.name));
+        reserves.push_back(std::move(sp.reserve));
     }
     // The player's own: as many as it holds.
-    auto pack = collect(files, names, disk::pathString(version.dir), std::numeric_limits<uint64_t>::max());
+    auto pack = collect(files, reserves, names, disk::pathString(version.dir), std::numeric_limits<uint64_t>::max());
     if (pack.items.empty()) return fail(Msg::VersionUnreadable);
     pack.movedOver = !version.fits;
     pack.notMoved = std::move(notMoved);
@@ -441,7 +493,7 @@ core::ImportResult take(Pack const& pack, std::vector<bool> const& picked, core:
     for (size_t i = 0; i < pack.items.size() && i < picked.size(); i++) {
         auto const& item = pack.items[i];
         if (!picked[i] || item.repeated || (item.here && replace == core::Replace::No)) continue;
-        files.push_back({item.file, item.name});
+        files.push_back({item.file, item.name, item.reserve});
     }
     return core::import(files, replace);
 }

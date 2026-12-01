@@ -12,10 +12,13 @@
 // their names) and the SPs' files as saved, seal and all: the checkpoints can't be made again without
 // playing to them, so they go as they are. Not a zip: Geode's zip can't write in memory, and a plain
 // row of parts (magic, then size + bytes for pack.json and each SP) is simple to read with strict limits.
+// SPs with reserves (StartPoint::reserve) make a file of format 2: each such SP's reserve file right after its own,
+// pack.json telling which have one. Without reserves it's format 1, as 1.0.0 made and reads it (1.0.0 takes more parts
+// than SPs for a damaged file, and pack.json is too small for reserves): 1.0.0 says format 2 is a newer mod's.
 namespace transfer {
     inline constexpr char const* EXTENSION = ".spcreator";
 
-    // A file's parts: pack.json, and the SP files in its "sps" order.
+    // A file's parts: pack.json, and the SP files in its "sps" order (reserve files among them in format 2).
     struct Raw {
         matjson::Value manifest;
         std::vector<geode::ByteVector> files;
@@ -30,6 +33,7 @@ namespace transfer {
 
     struct Item {
         geode::ByteVector file;
+        geode::ByteVector reserve;  // its reserve file (storage::reserveFileOf), empty: none
         storage::Header header;
         std::string name;
         bool here = false;       // the same as one of the level's SPs: adding skips it, replacing takes it

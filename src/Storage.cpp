@@ -21,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <streambuf>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -454,9 +455,16 @@ std::filesystem::path spPath(int id) {
     return g_level.dir / fmt::format("sp-{}.spc", id);
 }
 
-// The SP id in a file name like sp-12.spc, 0 if it isn't one.
-int idFromName(std::filesystem::path const& path) {
-    if (path.extension() != ".spc") return 0;
+// An SP's reserve (StartPoint::reserve), beside its file.
+std::filesystem::path reservePath(int id) {
+    return g_level.dir / fmt::format("sp-{}.rsv", id);
+}
+
+constexpr char const* RESERVE_EXTENSION = ".rsv";
+
+// The SP id in a file name like sp-12.spc (or with another `extension`: sp-12.rsv), 0 if it isn't one.
+int idFromName(std::filesystem::path const& path, std::string_view extension = ".spc") {
+    if (path.extension() != extension) return 0;
     // u8string: string() throws on names outside the ANSI code page.
     auto u8 = path.stem().u8string();
     std::string stem(u8.begin(), u8.end());
@@ -520,6 +528,15 @@ void readPlayer(BodyReader& in, PlayerFrame& f) {
     in >> f.y;
     in >> f.yVel;
     in >> f.rot;
+}
+
+void writeFrame(BodyWriter& out, Frame const& f) {
+    out << f.x;
+    writePlayer(out, f.p1);
+    writePlayer(out, f.p2);
+    out << f.dual;
+    out << f.camX;
+    out << f.camY;
 }
 
 bool inWorld(double v) {
@@ -603,14 +620,7 @@ void writeSP(BodyWriter& out, StartPoint const& sp) {
     }
     unsigned int frames = static_cast<unsigned int>(sp.frames.size());
     out << frames;
-    for (auto f : sp.frames) {
-        out << f.x;
-        writePlayer(out, f.p1);
-        writePlayer(out, f.p2);
-        out << f.dual;
-        out << f.camX;
-        out << f.camY;
-    }
+    for (auto const& f : sp.frames) writeFrame(out, f);
     unsigned int inputs = static_cast<unsigned int>(sp.inputs.size());
     out << inputs;
     for (auto in : sp.inputs) {
@@ -930,6 +940,143 @@ std::shared_ptr<StartPoint> readSP(std::filesystem::path const& path, int id, st
     return readSP(path, id, g_level.stamp, error, kind);
 }
 
+// An SP's reserve file (reservePath): a header (RESERVE_MAGIC, ReserveHead), then the reserve as an SP file (fileFor),
+// all of it sealed. The SP's own file stays what it plays, as 1.0.0 reads it. The header ties the reserve to the SP by
+// where the player takes control, to the bit, so a reserve the SP file was replaced under (by 1.0.0, say, which
+// doesn't know of these files, giving a new SP the id) isn't taken for its own. Not by the frames: the SP's and its
+// reserve's are each made for their own start (spFrom), which at another tick rate falls between the run's steps.
+constexpr char RESERVE_MAGIC[8] = {'S', 'P', 'C', 'R', 'R', 'S', 'R', 'V'};
+constexpr int RESERVE_FORMAT = 1;
+
+struct ReserveHead {
+    int format = RESERVE_FORMAT;
+    int wanted = 0;  // StartPoint::wanted
+    int steps = 0;   // the reserve's auto part
+    float x = 0, percent = 0;
+};
+constexpr size_t RESERVE_WANTED_AT = sizeof(RESERVE_MAGIC) + sizeof(int);
+constexpr size_t RESERVE_HEAD_SIZE = sizeof(RESERVE_MAGIC) + 3 * sizeof(int) + 2 * sizeof(float);
+
+ReserveHead headOf(StartPoint const& sp) {
+    ReserveHead h;
+    h.wanted = sp.wanted;
+    h.steps = sp.reserveSteps();
+    h.x = sp.x;
+    h.percent = sp.percent;
+    return h;
+}
+
+void writeHead(BodyWriter& out, ReserveHead const& h) {
+    out.write(RESERVE_MAGIC, sizeof(RESERVE_MAGIC));
+    out << h.format << h.wanted << h.steps << h.x << h.percent;
+}
+
+bool readHead(ByteSpan bytes, ReserveHead& h, std::string& error) {
+    if (bytes.size() < RESERVE_HEAD_SIZE || std::memcmp(bytes.data(), RESERVE_MAGIC, sizeof(RESERVE_MAGIC)) != 0) {
+        error = "not a reserve file";
+        return false;
+    }
+    BodyReader in(bytes);
+    in.skipTo(sizeof(RESERVE_MAGIC));
+    in >> h.format >> h.wanted >> h.steps >> h.x >> h.percent;
+    if (h.format != RESERVE_FORMAT) {
+        error = fmt::format("a reserve file of format {}", h.format);
+        return false;
+    }
+    return true;
+}
+
+// Of this SP, and longer than what it plays (or as long: a length asked for keeps its reserve in the file).
+bool tiedTo(ReserveHead const& h, StartPoint const& sp) {
+    return h.steps >= sp.handoff() && h.steps <= static_cast<int>(MAX_FRAMES) && h.x == sp.x && h.percent == sp.percent;
+}
+
+// The length asked for in the header, if it's one the reserve can give (all of it isn't asked for: the SP list makes the
+// reserve the SP's then).
+int wantedIn(ReserveHead const& h) {
+    return h.wanted > 0 && h.wanted < h.steps ? h.wanted : 0;
+}
+
+// The reserve's SP file in a reserve file (headOfFile): of this game's format, made for the level version `stamp`, as
+// far as its header tells.
+bool innerOf(ByteSpan inner, uint64_t stamp, std::string& error) {
+    int format = 0;
+    uint64_t made = 0;
+    if (inner.size() < HEADER_SIZE || (std::memcmp(inner.data(), MAGIC, sizeof(MAGIC)) != 0 &&
+                                          std::memcmp(inner.data(), COMPRESSED_MAGIC, sizeof(COMPRESSED_MAGIC)) != 0)) {
+        error = "no SP file in it";
+        return false;
+    }
+    std::memcpy(&format, inner.data() + FORMAT_AT, sizeof(format));
+    std::memcpy(&made, inner.data() + STAMP_AT, sizeof(made));
+    if (format != FORMAT_VERSION || made != stamp) {
+        error = fmt::format("its SP file of format {}, for {}", format, made == stamp ? "this level version" : "another");
+        return false;
+    }
+    return true;
+}
+
+// The header of the reserve file at `path`, nothing else read (nor the seal checked). `readable` false: the file
+// couldn't be read at all (held by another program, say), which tells nothing of what it holds.
+bool readHeadOf(std::filesystem::path const& path, ReserveHead& head, std::string& error, bool& readable) {
+    char bytes[RESERVE_HEAD_SIZE] = {};
+    std::error_code ec;
+    auto size = std::filesystem::file_size(path, ec);
+    std::ifstream in(path, std::ios::binary);
+    readable = !ec && in.is_open();
+    if (readable && size < sizeof(bytes)) {
+        error = "shorter than its header";
+        return false;
+    }
+    if (!readable || !in.read(bytes, sizeof(bytes))) {
+        readable = false;
+        error = ec ? ec.message() : std::string("can't be read");
+        return false;
+    }
+    return readHead(ByteSpan(reinterpret_cast<uint8_t const*>(bytes), sizeof(bytes)), head, error);
+}
+
+// The header of a reserve file, if it's whole (sealed) and of `sp`; `inner` its reserve's SP file.
+bool headOfFile(ByteSpan file, StartPoint const& sp, ReserveHead& head, ByteSpan& inner, std::string& error) {
+    size_t size = sealedBody(file, error);
+    if (size == 0 || !readHead(file.first(size), head, error)) return false;
+    if (!tiedTo(head, sp)) {
+        error = "of another SP's run";
+        return false;
+    }
+    inner = file.subspan(RESERVE_HEAD_SIZE, size - RESERVE_HEAD_SIZE);
+    return true;
+}
+
+// The reserve of `sp` in a reserve file of the level version `stamp`, checkpoint and all: null (`error`) if the file
+// isn't whole, isn't of the SP's run, or doesn't read. Its run ends with all of the SP's, frame for frame.
+std::shared_ptr<StartPoint> readReserve(ByteSpan file, StartPoint const& sp, uint64_t stamp, std::string& error,
+    ReserveHead* headOut = nullptr) {
+    ReserveHead head;
+    ByteSpan inner;
+    if (!headOfFile(file, sp, head, inner, error)) return nullptr;
+    if (headOut) *headOut = head;
+    ByteVector unpacked;
+    auto body = bodyOf(inner, unpacked, error);
+    if (body.empty()) return nullptr;
+    std::shared_ptr<StartPoint> reserve;
+    try {
+        ReadError kind;
+        reserve = readBody(body, sp.id, stamp, error, kind);
+    } catch (std::exception const& e) {
+        error = fmt::format("not readable: {}", e.what());
+        return nullptr;
+    }
+    if (!reserve) return nullptr;
+    if (reserve->handoff() != head.steps || reserve->x != sp.x) {
+        error = fmt::format("its auto part of {} steps, x {}: the header says {}, {}", reserve->handoff(), reserve->x,
+            head.steps, head.x);
+        return nullptr;
+    }
+    reserve->percent = sp.percent;
+    return reserve;
+}
+
 // The SP files of `dir` written before SP files were compressed, compressed: the same body, not read again. Damaged
 // ones stay as they are, for load() to set aside.
 void compressOlder(std::filesystem::path const& dir) {
@@ -1042,6 +1189,32 @@ int dropStandIns(CheckpointObject* cp, std::set<GameObject*> const& standIns) {
     drop(cp->m_vectorActiveSaveObjectState);
     drop(cp->m_vectorSpecialSaveObjectState);
     return dropped;
+}
+
+// The reserve of an SP moved over from the version in `dir`, read the same way (`stamp` that version's), if it has one
+// and it can be: written with the SP then (save()). Without it, the SP is moved over all the same.
+void moveReserve(std::filesystem::path const& dir, StartPoint& sp, uint64_t stamp, std::set<GameObject*> const& standIns) {
+    auto path = dir / fmt::format("sp-{}{}", sp.id, RESERVE_EXTENSION);
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return;
+    auto file = disk::readBinary(path);
+    std::string error = file.isErr() ? file.unwrapErr() : std::string();
+    ReserveHead head;
+    auto reserve = file.isOk() ? readReserve(file.unwrap(), sp, stamp, error, &head) : nullptr;
+    if (reserve) {
+        dropStandIns(reserve->cp, standIns);
+        if (int left = standInIdsIn(serializeCheckpoint(reserve->cp)); left > 0) {
+            error = fmt::format("{} references to objects gone besides their states", left);
+            reserve = nullptr;
+        }
+    }
+    if (!reserve) {
+        log::info("SP file {} of {}: its reserve not moved over: {}", path.filename(), dir.filename(), error);
+        return;
+    }
+    sp.reserve = reserve;
+    sp.reserveOnDisk = 0;
+    sp.wanted = wantedIn(head);
 }
 
 // The percent in an SP file as written, NaN if it can't be read: for telling the player which SP it was.
@@ -1305,6 +1478,7 @@ OtherVersion readOtherVersion(PlayLayer* pl, std::filesystem::path const& dir) {
         if (sp && left == 0) {
             auto name = names[fmt::to_string(id)].asString().unwrapOr("");
             sp->name = text::cleanName(name);
+            if (!out.from2081) moveReserve(dir, *sp, stamp, standIns);
             log::info("SP file {} of {} moved over ({} states of objects gone dropped)", path.filename(), dir.filename(), dropped);
             out.sps.push_back(sp);
             continue;
@@ -1347,16 +1521,93 @@ Result<ByteVector> fileFor(StartPoint const& sp) {
     return Ok(std::move(*file));
 }
 
-// The SP's file at `path`, whole or not at all.
-bool writeSPFile(StartPoint const& sp, std::filesystem::path const& path) {
+// The SP's file at `path`, whole or not at all. `fault`: why not.
+bool writeSPFile(StartPoint const& sp, std::filesystem::path const& path, disk::Fault* fault = nullptr) {
     auto file = fileFor(sp);
+    if (file.isErr() && fault) *fault = disk::Fault::Other;
     // Written in full (to path.tmp, which load() deletes if a crash leaves it), then put in place: a crash
     // while saving leaves no damaged SP behind.
     if (file.isOk()) {
-        if (auto res = disk::writeBinarySafe(path, file.unwrap()); res.isErr()) file = Err(res.unwrapErr());
+        if (auto res = disk::writeBinarySafe(path, file.unwrap(), fault); res.isErr()) file = Err(res.unwrapErr());
     }
     if (file.isErr()) {
         log::error("Can't save SP {} to {}: {}", sp.id, path, file.unwrapErr());
+        return false;
+    }
+    return true;
+}
+
+// The SP's reserve file as save() writes it (its reserve read, with its checkpoint).
+Result<ByteVector> reserveFileFor(StartPoint const& sp) {
+    if (!sp.reserve || !sp.reserve->cp || sp.frames.empty()) return Err("no reserve");
+    auto inner = fileFor(*sp.reserve);
+    if (inner.isErr()) return Err(inner.unwrapErr());
+    BodyWriter out;
+    writeHead(out, headOf(sp));
+    out.write(inner.unwrap().data(), inner.unwrap().size());
+    auto bytes = std::move(out.bytes());
+    seal(bytes);
+    return Ok(std::move(bytes));
+}
+
+// The SP's reserve file as the SP has it: written when its reserve is new, the length asked for changed in it in place
+// (a few bytes, the reserve unread), gone when the SP has no reserve. False if it couldn't be written (`fault`).
+bool saveReserve(StartPoint& sp, disk::Fault* fault) {
+    auto path = reservePath(sp.id);
+    std::error_code ec;
+    if (!sp.hasReserve()) {
+        // One that couldn't be read at the level's entry stays as it is: the next entry reads it.
+        if (sp.reserveUnread) return true;
+        // Gone with the reserve; none there mostly. Left there, the next entry would take its length asked for.
+        if (std::filesystem::remove(path, ec)) log::info("SP {}: its reserve file deleted", sp.id);
+        if (ec) {
+            log::error("Can't delete {}: {}", path, ec.message());
+            if (fault) *fault = ec == std::errc::permission_denied ? disk::Fault::NoAccess : disk::Fault::Other;
+            return false;
+        }
+        return true;
+    }
+    if (sp.reserveOnDisk == 0) {
+        auto file = reserveFileFor(sp);
+        if (file.isOk()) {
+            if (auto res = disk::writeBinarySafe(path, file.unwrap(), fault); res.isErr()) file = Err(res.unwrapErr());
+        }
+        else if (fault) *fault = disk::Fault::Other;
+        if (file.isErr()) {
+            log::error("Can't save the reserve of SP {} to {}: {}", sp.id, path, file.unwrapErr());
+            return false;
+        }
+        sp.reserveOnDisk = sp.reserve->handoff();
+        return true;
+    }
+    disk::Fault readFault = disk::Fault::Other;
+    auto data = disk::readBinary(path, &readFault);
+    std::string error = data.isErr() ? data.unwrapErr() : std::string();
+    if (data.isErr() && (std::filesystem::exists(path, ec) || ec)) {
+        // There, but it can't be read now (another program holding it): as it was, the length asked for not in it
+        // yet; tried again with the SP.
+        log::error("Can't read the reserve of SP {} from {}: {}", sp.id, path, error);
+        if (fault) *fault = readFault;
+        return false;
+    }
+    ReserveHead head;
+    ByteSpan inner;
+    if (data.isErr() || !headOfFile(data.unwrap(), sp, head, inner, error)) {
+        // Taken away or damaged since it was read: written again if it's read; gone otherwise, and the length asked
+        // for of it with it.
+        log::warn("SP {}: its reserve file isn't as it was: {}", sp.id, error);
+        sp.reserveOnDisk = 0;
+        if (!sp.reserve) sp.wanted = 0;
+        return saveReserve(sp, fault);
+    }
+    if (head.wanted == sp.wanted) return true;
+    auto bytes = std::move(data).unwrap();
+    bytes.resize(bytes.size() - SEAL_SIZE);
+    int wanted = sp.wanted;
+    std::memcpy(bytes.data() + RESERVE_WANTED_AT, &wanted, sizeof(wanted));
+    seal(bytes);
+    if (auto res = disk::writeBinarySafe(path, bytes, fault); res.isErr()) {
+        log::error("Can't save the reserve of SP {} to {}: {}", sp.id, path, res.unwrapErr());
         return false;
     }
     return true;
@@ -2052,15 +2303,58 @@ Loaded load(PlayLayer* pl) {
             if (out.movedOver) out.notMoved.push_back(percentIn(path));
             log::error("SP file {} of {} not loaded: {}", path.filename(), key, error);
             if (kind == ReadError::Damaged) {
-                // Kept for a look, but out of the way so the warning doesn't come back every time.
+                // Kept for a look, but out of the way so the warning doesn't come back every time; its reserve with it.
                 auto aside = path;
                 aside += ".bad";
                 std::filesystem::rename(path, aside, ec);
+                std::error_code ec2;
+                if (!ec && std::filesystem::exists(reservePath(id), ec2)) {
+                    auto reserveAside = reservePath(id);
+                    reserveAside += ".bad";
+                    std::filesystem::rename(reservePath(id), reserveAside, ec2);
+                }
             }
             continue;
         }
         out.sps.push_back(sp);
     }
+    // Their reserves, by the files' headers only (a reserve is read once it's needed: loadReserve). One of no SP file,
+    // or not of its SP's run (that file replaced, by 1.0.0 say, which doesn't know of them), goes; one of an SP file
+    // that didn't load stays with it.
+    std::unordered_map<int, std::shared_ptr<StartPoint>> byId;
+    for (auto const& sp : out.sps) byId[sp->id] = sp;
+    int reserves = 0;
+    for (auto const& path : files) {
+        int id = idFromName(path, RESERVE_EXTENSION);
+        if (id == 0) continue;
+        auto it = byId.find(id);
+        std::error_code ec2;
+        // Set aside with its damaged SP file above; or kept with an SP file that didn't load otherwise.
+        if (!std::filesystem::exists(path, ec2)) continue;
+        if (it == byId.end() && std::filesystem::exists(spPath(id), ec2)) continue;
+        std::string error;
+        ReserveHead head;
+        bool readable = true;
+        if (it == byId.end()) error = "of no SP file";
+        else if (!readHeadOf(path, head, error, readable)) {
+            if (!readable) {
+                // Kept for the next entry: the SP plays what it plays, without it for now.
+                log::warn("{}: reserve file {} can't be read now: {}", key, path.filename(), error);
+                it->second->reserveUnread = true;
+                continue;
+            }
+        }
+        else if (!tiedTo(head, *it->second)) error = "of another SP's run";
+        else {
+            it->second->reserveOnDisk = head.steps;
+            it->second->wanted = wantedIn(head);
+            reserves++;
+            continue;
+        }
+        std::filesystem::remove(path, ec2);
+        log::info("{}: reserve file {} deleted, {} ({})", key, path.filename(), error, ec2 ? ec2.message() : "ok");
+    }
+    if (reserves > 0) log::info("{}: {} of the SPs have reserves", key, reserves);
     std::sort(out.sps.begin(), out.sps.end(), [](auto const& a, auto const& b) { return a->x < b->x; });
     readNames(out.sps);
     if (!out.sps.empty()) keepPrints();
@@ -2091,16 +2385,25 @@ Loaded load(PlayLayer* pl) {
     return out;
 }
 
-bool save(StartPoint const& sp) {
+bool save(StartPoint& sp, disk::Fault* fault) {
+    if (fault) *fault = disk::Fault::Other;
     if (g_level.dir.empty() || !sp.cp || !sp.cp->m_player1Checkpoint) return false;
     auto start = std::chrono::steady_clock::now();
     auto path = spPath(sp.id);
-    if (!writeSPFile(sp, path)) return false;
-    std::error_code ec;
+    if (!writeSPFile(sp, path, fault) || !saveReserve(sp, fault)) return false;
+    std::error_code ec, ec2;
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-    log::info("SP {} saved: {} KB in {:.1f} ms", sp.id, std::filesystem::file_size(path, ec) / 1024, ms);
+    log::info("SP {} saved: {} KB in {:.1f} ms{}", sp.id, std::filesystem::file_size(path, ec) / 1024, ms,
+        sp.hasReserve() ? fmt::format("; reserve {} steps, {} KB, length asked for {}", sp.reserveSteps(),
+                              std::filesystem::file_size(reservePath(sp.id), ec2) / 1024, sp.wanted)
+                        : std::string());
     keepPrints();
     return true;
+}
+
+bool onDisk(StartPoint const& sp) {
+    std::error_code ec;
+    return !g_level.dir.empty() && std::filesystem::exists(spPath(sp.id), ec);
 }
 
 void numberObject(PlayLayer*, GameObject* obj) {
@@ -2222,8 +2525,68 @@ bool remove(StartPoint const& sp) {
     if (g_level.dir.empty()) return false;
     std::error_code ec;
     std::filesystem::remove(spPath(sp.id), ec);
-    if (ec) log::error("Can't delete {}: {}", spPath(sp.id), ec.message());
-    return !ec;
+    if (ec) {
+        // It stays, its reserve with it.
+        log::error("Can't delete {}: {}", spPath(sp.id), ec.message());
+        return false;
+    }
+    // Its reserve too: of no SP, it would go when the level is next entered.
+    std::error_code ec2;
+    std::filesystem::remove(reservePath(sp.id), ec2);
+    if (ec2) log::warn("Can't delete {}: {}", reservePath(sp.id), ec2.message());
+    return true;
+}
+
+// An imported SP's reserve file, if it's of the SP: written beside it, read once it's needed (loadReserve) like the
+// level's own.
+void addReserve(StartPoint& sp, ByteSpan file) {
+    std::string error;
+    ReserveHead head;
+    ByteSpan inner;
+    if (!headOfFile(file, sp, head, inner, error) || !innerOf(inner, g_level.stamp, error)) {
+        log::warn("Imported SP {}: its reserve left out: {}", sp.id, error);
+        return;
+    }
+    if (auto res = disk::writeBinarySafe(reservePath(sp.id), file); res.isErr()) {
+        log::error("Imported SP {}: its reserve can't be written: {}", sp.id, res.unwrapErr());
+        return;
+    }
+    sp.reserveOnDisk = head.steps;
+    sp.wanted = wantedIn(head);
+    log::info("Imported SP {}: reserve of {} steps", sp.id, head.steps);
+}
+
+std::shared_ptr<StartPoint> loadReserve(StartPoint const& sp, bool* readable) {
+    if (readable) *readable = true;
+    if (g_level.dir.empty() || sp.reserveOnDisk == 0) return nullptr;
+    auto start = std::chrono::steady_clock::now();
+    auto path = reservePath(sp.id);
+    auto file = disk::readBinary(path);
+    std::string error = file.isErr() ? file.unwrapErr() : std::string();
+    auto reserve = file.isOk() ? readReserve(file.unwrap(), sp, g_level.stamp, error) : nullptr;
+    if (!reserve) {
+        std::error_code ec;
+        bool there = file.isErr() && (std::filesystem::exists(path, ec) || ec);
+        if (readable) *readable = !there;
+        log::error("SP {}: its reserve can't be read{}: {}", sp.id, there ? " now" : "", error);
+        return nullptr;
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    log::info("SP {}: its reserve read ({} steps) in {:.1f} ms", sp.id, reserve->handoff(), ms);
+    return reserve;
+}
+
+ByteVector reserveFileOf(StartPoint const& sp) {
+    if (g_level.dir.empty() || sp.reserveOnDisk == 0) return {};
+    auto file = disk::readBinary(reservePath(sp.id));
+    std::string error = file.isErr() ? file.unwrapErr() : std::string();
+    ReserveHead head;
+    ByteSpan inner;
+    if (file.isErr() || !headOfFile(file.unwrap(), sp, head, inner, error)) {
+        log::warn("SP {}: its reserve file can't be taken: {}", sp.id, error);
+        return {};
+    }
+    return std::move(file).unwrap();
 }
 
 std::optional<LevelInfo> level() {
@@ -2335,9 +2698,9 @@ uint64_t contentOf(StartPoint const& sp) {
     return body.empty() ? 0 : contentHash(body);
 }
 
-std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files, int& nextId) {
+std::vector<std::shared_ptr<StartPoint>> add(std::vector<NewSP> const& files, int& nextId) {
     std::vector<std::shared_ptr<StartPoint>> added;
-    for (auto bytes : files) {
+    for (auto const& [bytes, reserve] : files) {
         if (g_level.dir.empty()) {
             added.push_back(nullptr);
             continue;
@@ -2371,6 +2734,7 @@ std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files,
         } else {
             log::info("Imported SP added as SP {} at x {:.1f} ({:.2f}%)", id, sp->x, sp->percent);
             keepPrints();
+            if (!reserve.empty()) addReserve(*sp, reserve);
         }
         added.push_back(sp);
     }
@@ -2380,20 +2744,25 @@ std::vector<std::shared_ptr<StartPoint>> add(std::vector<ByteSpan> const& files,
 // A version that fits holding just `sps`: files with the same bodies (compressed or not), under the same
 // names. A copy damaged on disk doesn't match, so the SPs never go in favour of a broken one.
 std::optional<Version> sameVersion(std::vector<std::shared_ptr<StartPoint>> const& sps) {
-    // A body, id and all.
-    using Entry = std::pair<ByteVector, std::string>;
-    auto entryOf = [](ByteSpan file, std::string name) -> std::optional<Entry> {
+    // A body, id and all; the name; the reserve file as it is.
+    using Entry = std::tuple<ByteVector, std::string, ByteVector>;
+    auto entryOf = [](ByteSpan file, std::string name, ByteVector reserve) -> std::optional<Entry> {
         std::string error;
         ByteVector unpacked;
         auto body = bodyOf(file, unpacked, error);
         if (body.empty()) return std::nullopt;
         if (unpacked.empty()) unpacked.assign(body.begin(), body.end());
-        return Entry{std::move(unpacked), std::move(name)};
+        return Entry{std::move(unpacked), std::move(name), std::move(reserve)};
     };
     std::vector<Entry> own;
     for (auto const& sp : sps) {
         auto bytes = disk::readBinary(spPath(sp->id));
-        auto entry = bytes.isOk() ? entryOf(bytes.unwrap(), sp->name) : std::nullopt;
+        auto reserve = reserveFileOf(*sp);
+        // A reserve file there that isn't taken (not read yet, or can't be): not known to be in a version, so it goes
+        // aside with the SP instead of being deleted.
+        std::error_code ec;
+        if (reserve.empty() && (std::filesystem::exists(reservePath(sp->id), ec) || ec)) return std::nullopt;
+        auto entry = bytes.isOk() ? entryOf(bytes.unwrap(), sp->name, std::move(reserve)) : std::nullopt;
         if (!entry) return std::nullopt;
         own.push_back(std::move(*entry));
     }
@@ -2404,7 +2773,7 @@ std::optional<Version> sameVersion(std::vector<std::shared_ptr<StartPoint>> cons
         if (files.isErr() || files.unwrap().size() != sps.size()) continue;
         std::vector<Entry> theirs;
         for (auto& f : files.unwrap()) {
-            auto entry = entryOf(f.file, std::move(f.name));
+            auto entry = entryOf(f.file, std::move(f.name), std::move(f.reserve));
             if (!entry) break;
             theirs.push_back(std::move(*entry));
         }
@@ -2433,6 +2802,8 @@ Aside setAside(std::vector<std::shared_ptr<StartPoint>> const& sps, AsideFor why
                 log::error("Can't delete SP {}: {}", sp->id, ec.message());
                 continue;
             }
+            std::error_code ec2;
+            std::filesystem::remove(reservePath(sp->id), ec2);
             moved.push_back(sp);
         }
         return out;
@@ -2466,6 +2837,12 @@ Aside setAside(std::vector<std::shared_ptr<StartPoint>> const& sps, AsideFor why
         if (ec) {
             log::error("Can't move SP {} aside: {}", sp->id, ec.message());
             continue;
+        }
+        // Its reserve with it; one that doesn't go goes when the level is next entered (of no SP file).
+        std::error_code ec2;
+        if (std::filesystem::exists(reservePath(sp->id), ec2)) {
+            std::filesystem::rename(reservePath(sp->id), aside / reservePath(sp->id).filename(), ec2);
+            if (ec2) log::warn("Can't move the reserve of SP {} aside: {}", sp->id, ec2.message());
         }
         if (!sp->name.empty()) names[fmt::to_string(sp->id)] = sp->name;
         moved.push_back(sp);
@@ -2502,7 +2879,8 @@ Result<MovedVersion> moveVersion(Version const& version) {
             out.notMoved.push_back(sp->percent);
             continue;
         }
-        out.sps.push_back({std::move(file).unwrap(), sp->name});
+        auto reserve = sp->reserve ? reserveFileFor(*sp) : Result<ByteVector>(Err("none"));
+        out.sps.push_back({std::move(file).unwrap(), sp->name, reserve.isOk() ? std::move(reserve).unwrap() : ByteVector()});
     }
     sortPercents(out.notMoved);
     return Ok(std::move(out));
@@ -2689,7 +3067,13 @@ Result<std::vector<VersionSP>> readVersion(Version const& version) {
             continue;
         }
         auto name = text::cleanName(names[fmt::to_string(id)].asString().unwrapOr(""));
-        found.push_back({id, VersionSP{std::move(bytes).unwrap(), std::move(name)}});
+        // Its reserve as it is: add() takes it if it's of the SP.
+        ByteVector reserve;
+        auto reservePathThere = version.dir / fmt::format("sp-{}{}", id, RESERVE_EXTENSION);
+        if (std::filesystem::exists(reservePathThere, ec2) && std::filesystem::file_size(reservePathThere, ec2) <= MAX_FILE_SIZE) {
+            reserve = disk::readBinary(reservePathThere).unwrapOr(ByteVector());
+        }
+        found.push_back({id, VersionSP{std::move(bytes).unwrap(), std::move(name), std::move(reserve)}});
     }
     if (ec) return Err(ec.message());
     std::sort(found.begin(), found.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
@@ -2737,6 +3121,32 @@ void removeAll() {
     log::info("Removed {} and its versions ({})", g_level.dir, ec ? ec.message() : "ok");
     g_level = {};
 }
+
+void blockSave(int id, bool on) {
+    auto temp = spPath(id);
+    temp += ".tmp";
+    std::error_code ec;
+    if (on) {
+        std::filesystem::create_directories(temp, ec);
+        if (!ec) (void)disk::writeString(temp / "in-the-way", "smoke");
+    }
+    else std::filesystem::remove_all(temp, ec);
+    log::info("Smoke test: saving SP {} {} ({})", id, on ? "blocked" : "unblocked", ec ? ec.message() : "ok");
+}
+
+void holdReserve(int id, bool on) {
+    static HANDLE held = INVALID_HANDLE_VALUE;
+    if (held != INVALID_HANDLE_VALUE) {
+        CloseHandle(held);
+        held = INVALID_HANDLE_VALUE;
+    }
+    DWORD error = 0;
+    if (on) {
+        held = CreateFileW(reservePath(id).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (held == INVALID_HANDLE_VALUE) error = GetLastError();
+    }
+    log::info("Smoke test: reserve file of SP {} {} (error {})", id, on ? "held" : "let go", error);
+}
 #endif
 
 namespace {
@@ -2745,7 +3155,8 @@ std::filesystem::path rootDir() {
     return disk::saveDir() / g_root;
 }
 
-// Nothing in the folder but what the mod writes on its own: no SP files, nothing else of the player's.
+// Nothing in the folder but what the mod writes on its own: no SP files, nothing else of the player's (reserves of no
+// SP file are nothing then).
 bool onlyModFiles(std::filesystem::path const& dir) {
     std::error_code ec;
     auto it = std::filesystem::directory_iterator(dir, ec);
@@ -2753,7 +3164,7 @@ bool onlyModFiles(std::filesystem::path const& dir) {
     for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
         auto name = nameOf(it->path());
         if (name == "level.json" || name == "names.json" || name == VERSION_FILE || name == PRINTS_FILE ||
-            it->path().extension() == ".tmp") {
+            it->path().extension() == ".tmp" || idFromName(it->path(), RESERVE_EXTENSION) > 0) {
             continue;
         }
         return false;

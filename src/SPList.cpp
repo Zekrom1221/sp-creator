@@ -672,6 +672,49 @@ std::string seconds(double value) {
     return text::format(Msg::AutoPartSeconds, value);
 }
 
+// A green round button's sprite with "+" or "-" on it (the auto part's length).
+CircleButtonSprite* signSprite(char const* sign) {
+    auto label = CCLabelBMFont::create(sign, "bigFont.fnt");
+    auto spr = CircleButtonSprite::create(label, CircleBaseColor::Green, CircleBaseSize::Small);
+    // The font has "+" and "-" low in its line, and the button centres the line: the sign itself in the middle (a
+    // letter of a label is a sprite at its own centre). The letter carries its shadow, down and to the right: its white
+    // is up and to the left of its middle, by half the shadow (on screenshots, 0.6 of the button's units each way).
+    constexpr float HALF_SHADOW = 0.6f;
+    auto glyphs = label->getChildren();
+    if (auto glyph = glyphs && glyphs->count() ? typeinfo_cast<CCSprite*>(glyphs->objectAtIndex(0)) : nullptr) {
+        auto mid = label->getContentSize() / 2;
+        auto at = glyph->getPosition();
+        spr->setTopOffset(ccp(mid.width - at.x, mid.height - at.y) * label->getScale() + ccp(HALF_SHADOW, -HALF_SHADOW));
+    }
+    return spr;
+}
+
+// A slider in a row of a scrolling list: only where the list shows it (a row scrolled out of sight is still there,
+// under the buttons past the list's edge).
+class RowSlider : public SliderNode {
+    Ref<CCNode> m_area;
+
+public:
+    static RowSlider* create(CCNode* area, SliderCallback callback) {
+        auto ret = new RowSlider();
+        ret->m_area = area;
+        if (ret->initStandard(std::move(callback), false)) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent* event) override {
+        if (m_area) {
+            auto at = m_area->convertToNodeSpace(touch->getLocation());
+            if (!CCRect{0.f, 0.f, m_area->getContentWidth(), m_area->getContentHeight()}.containsPoint(at)) return false;
+        }
+        return SliderNode::ccTouchBegan(touch, event);
+    }
+};
+
 // The auto part's length (its setting) from the SP list: a slider and -/+ in steps of 0.1 s, saved at once.
 class AutoPartPopup : public Popup {
 protected:
@@ -704,20 +747,7 @@ protected:
         float half = m_slider->getContentWidth() / 2;
 
         auto stepButton = [this](char const* sign, int dir) {
-            auto label = CCLabelBMFont::create(sign, "bigFont.fnt");
-            auto spr = CircleButtonSprite::create(label, CircleBaseColor::Green, CircleBaseSize::Small);
-            // The font has "+" and "-" low in its line, and the button centres the line: the sign itself in the
-            // middle (a letter of a label is a sprite at its own centre). The letter carries its shadow, down and to
-            // the right: its white is up and to the left of its middle, by half the shadow (on screenshots, 0.6 of
-            // the button's units each way).
-            constexpr float HALF_SHADOW = 0.6f;
-            auto glyphs = label->getChildren();
-            if (auto glyph = glyphs && glyphs->count() ? typeinfo_cast<CCSprite*>(glyphs->objectAtIndex(0)) : nullptr) {
-                auto mid = label->getContentSize() / 2;
-                auto at = glyph->getPosition();
-                spr->setTopOffset(ccp(mid.width - at.x, mid.height - at.y) * label->getScale() +
-                    ccp(HALF_SHADOW, -HALF_SHADOW));
-            }
+            auto spr = signSprite(sign);
             spr->setScale(0.7f);
             return CCMenuItemExt::createSpriteExtra(spr, [this, dir](auto) { this->set(core::autoPartSeconds() + dir * STEP); });
         };
@@ -770,8 +800,17 @@ public:
 
 class SPListPopup : public Popup {
 protected:
-    static constexpr float WIDTH = 380.f, HEIGHT = 290.f;
-    static constexpr float LIST_WIDTH = 340.f, LIST_HEIGHT = 180.f, ROW_HEIGHT = 32.f;
+    static constexpr float WIDTH = 460.f, HEIGHT = 290.f;
+    static constexpr float LIST_WIDTH = 420.f, LIST_HEIGHT = 180.f, ROW_HEIGHT = 32.f;
+    static constexpr float BUTTONS_WIDTH = 110.f;
+    // An SP's own length in its row (each SP's row on a frame of its own), left of its buttons: "-", a slider, "+", a
+    // little below their line, and the length above the slider.
+    static constexpr float CONTROL_WIDTH = 106.f, SLIDER_WIDTH = 60.f;
+    // "-" and "+" from the slider's middle, clear of its thumb at either end.
+    static constexpr float SIGN_AT = SLIDER_WIDTH / 2 + 15.f;
+    static constexpr float TIME_Y = 8.f, SLIDER_Y = -4.5f;
+    // A length asked for, which the SP's next start takes on.
+    static constexpr ccColor3B WAITS_COLOR = {255, 210, 90};
 
     PauseLayer* m_pause = nullptr;
     ScrollLayer* m_list = nullptr;
@@ -901,6 +940,15 @@ protected:
         // From a startpos of the level (not in the list), none.
         bool active = core::active() == sp && (sp || !core::onLevelStartPos());
         bool confirming = sp && m_confirming == sp;
+        if (sp) {
+            auto frame = NineSlice::create("square02b_001.png", {0, 0, 80, 80});
+            frame->setColor({0, 0, 0});
+            frame->setOpacity(70);
+            frame->setScale(0.5f);
+            frame->setContentSize({(LIST_WIDTH - 4.f) * 2.f, ROW_HEIGHT * 2.f});
+            node->addChildAtPosition(frame, Anchor::Center, {}, false);
+            frame->setZOrder(-1);
+        }
 
         std::string shown;
         if (confirming) shown = str(Msg::ConfirmDelete);
@@ -908,13 +956,13 @@ protected:
         else shown = caption(sp->name, static_cast<size_t>(number), sp->percent);
         auto label = text::label(shown);
         label->setAnchorPoint({0.f, 0.5f});
-        label->limitLabelWidth(LIST_WIDTH - 120.f, 0.5f, 0.1f);
+        label->limitLabelWidth(LIST_WIDTH - 10.f - BUTTONS_WIDTH - 10.f, 0.5f, 0.1f);
         if (confirming) label->setColor({255, 90, 90});
         else if (active) label->setColor({120, 255, 120});
         node->addChildAtPosition(label, Anchor::Left, {10.f, 0.f}, false);
 
         auto menu = CCMenu::create();
-        menu->setContentSize({110.f, ROW_HEIGHT});
+        menu->setContentSize({BUTTONS_WIDTH, ROW_HEIGHT});
         menu->ignoreAnchorPointForPosition(false);
         menu->setAnchorPoint({1.f, 0.5f});
         menu->setLayout(RowLayout::create()->setGap(6.f)->setAxisAlignment(AxisAlignment::End));
@@ -935,6 +983,69 @@ protected:
         }
         menu->updateLayout();
         node->addChildAtPosition(menu, Anchor::Right, {-6.f, 0.f}, false);
+        if (sp) {
+            // Right by the buttons (they take less than their column, at its right).
+            float left = BUTTONS_WIDTH;
+            for (auto child : CCArrayExt<CCNode*>(menu->getChildren())) {
+                left = std::min(left, child->getPositionX() - child->getScaledContentWidth() / 2);
+            }
+            float right = 6.f + BUTTONS_WIDTH - left + 8.f;  // from the row's right edge to the length's
+            node->addChildAtPosition(this->lengthControl(sp, number), Anchor::Right, {-right - CONTROL_WIDTH / 2, 0.f}, false);
+            label->limitLabelWidth(LIST_WIDTH - 10.f - right - CONTROL_WIDTH - 6.f, 0.5f, 0.1f);
+        }
+        return node;
+    }
+
+    // The SP's own auto part length (core::length): set with the slider or "-" and "+" by tenths of a second, within
+    // its reserve. A length asked for, which its next start takes on, in another colour.
+    CCNode* lengthControl(core::SP const& sp, int number) {
+        auto node = CCNode::create();
+        node->setContentSize({CONTROL_WIDTH, ROW_HEIGHT});
+        node->setAnchorPoint({0.5f, 0.5f});
+        node->setID(fmt::format("{}/length-sp-{}", Mod::get()->getID(), number));
+        // The slider's middle: the "+" at the node's right edge.
+        float mid = CONTROL_WIDTH / 2 - SIGN_AT - 7.f;
+        auto len = core::length(sp);
+        auto value = text::label(seconds(len.tenths / 10.0));
+        value->setScale(0.38f);
+        if (len.waits) value->setColor(WAITS_COLOR);
+        node->addChildAtPosition(value, Anchor::Center, {mid, TIME_Y}, false);
+        if (len.most <= core::MIN_LENGTH || len.held) return node;
+
+        auto shown = [value, sp] {
+            auto now = core::length(sp);
+            value->setString(seconds(now.tenths / 10.0).c_str());
+            value->setColor(now.waits ? WAITS_COLOR : ccColor3B{255, 255, 255});
+        };
+        auto slider = RowSlider::create(m_list, [sp, shown](SliderNode*, float v) {
+            int tenths = static_cast<int>(std::lround(v * 10.f));
+            if (tenths == core::length(sp).tenths) return;
+            core::setLength(sp, tenths);
+            shown();
+        });
+        slider->setContentSize({SLIDER_WIDTH * 2.f, 10.f});
+        slider->setScale(0.5f);
+        slider->setMin(core::MIN_LENGTH / 10.f);
+        slider->setMax(len.most / 10.f);
+        slider->setSnapStep(0.1f);
+        slider->setValue(len.tenths / 10.f);
+        slider->setID(fmt::format("{}/length-slider-{}", Mod::get()->getID(), number));
+        node->addChildAtPosition(slider, Anchor::Center, {mid, SLIDER_Y}, false);
+
+        auto menu = CCMenu::create();
+        menu->setContentSize({CONTROL_WIDTH, ROW_HEIGHT});
+        menu->ignoreAnchorPointForPosition(false);
+        for (int dir : {-1, 1}) {
+            auto spr = signSprite(dir < 0 ? "-" : "+");
+            spr->setScale(0.42f);
+            auto btn = CCMenuItemExt::createSpriteExtra(spr, [this, sp, dir](auto) {
+                core::setLength(sp, core::length(sp).tenths + dir);
+                this->refresh();
+            });
+            btn->setID(fmt::format("{}/length-{}-{}", Mod::get()->getID(), dir < 0 ? "minus" : "plus", number));
+            menu->addChildAtPosition(btn, Anchor::Center, {mid + dir * SIGN_AT, SLIDER_Y}, false);
+        }
+        node->addChildAtPosition(menu, Anchor::Center, {}, false);
         return node;
     }
 

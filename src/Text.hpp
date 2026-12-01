@@ -144,6 +144,24 @@ namespace text {
         AutoPartTitle,
         AutoPartSeconds,  // {seconds}
         AutoPartNote,
+        // An SP's own length (the SP list).
+        LengthNotChanged, // {SP label}
+        ReserveUnreadable, // {SP label}
+        ReserveBusy,      // {SP label}
+        // An SP not saved (main.cpp, saveUnsaved), and why (disk::Fault); with the level left, a new one is gone, one
+        // saved before stays as it was.
+        NotSaved,         // {SP label} {why}
+        SomeNotSaved,     // {count} {why}
+        NotSavedLost,     // {SP label} {why}
+        SomeNotSavedLost, // {count} {why}
+        NotSavedKept,     // {SP label} {why}
+        SomeNotSavedKept, // {count} {why}
+        SomeNotSavedBoth, // {count} {why}
+        FaultFull,
+        FaultNoAccess,
+        FaultBusy,
+        FaultMemory,
+        FaultOther,
         Count,
     };
 

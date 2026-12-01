@@ -42,6 +42,21 @@ namespace core {
     std::pair<double, double> autoPartRange();
     void setAutoPartSeconds(double seconds);
 
+    // An SP's own auto part length in the SP list, in tenths of a second (rounded down: an SP is up to a tenth longer
+    // than the length it was placed with): what it plays, or the length asked for that its next start takes on
+    // (`waits`); the most it can be (all of its reserve). The least is MIN_LENGTH.
+    struct Length {
+        int tenths = 0;
+        int most = 0;
+        bool waits = false;
+        // Can't be changed now: its reserve file is held by another program (StartPoint::reserveUnread).
+        bool held = false;
+    };
+    constexpr int MIN_LENGTH = 2;
+    Length length(SP const& sp);
+    // Asks for a length (within MIN_LENGTH and the most): the SP's next start takes it on, all of its reserve at once.
+    void setLength(SP const& sp, int tenths);
+
     // Changes with every level entered; 0 out of levels. Tells whether a file dialog came back to the
     // level it was opened in.
     int session();
@@ -53,6 +68,7 @@ namespace core {
     struct Incoming {
         geode::ByteSpan file;  // checked with storage::readHeader
         std::string name;
+        geode::ByteSpan reserve;  // its reserve file, empty: none
     };
     // What importing does with the level's own SPs.
     enum class Replace {
