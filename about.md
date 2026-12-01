@@ -12,18 +12,35 @@ best or a completion.
 - <cy>V</c>: place an SP where you are
 - <cy>,</c> and <cy>.</c>: previous / next SP (or the level start)
 - <cy>Delete</c>: delete the SP you start from
-- The <cg>SP</c> button in the pause menu lists your SPs: play, rename, delete one or several. Its clock button
-  sets the auto part length.
+- The <cg>SP</c> button in the pause menu lists your SPs: play, rename, delete one or several, set each SP's own
+  auto part length. Its clock button sets the auto part length for the SPs you place from then on.
 
 The game's own keys <cy>Start Pos: Previous</c> and <cy>Start Pos: Next</c> go through your SPs too.
 
 ## Settings
 
 - The keys, and <cy>SP switcher keys</c>: the mod's own SP switcher (the <cy>,</c> and <cy>.</c> keys) on or off.
+- <cy>SP recording</c>: to place an SP at any moment, the mod keeps a short record of your run. <cy>Always</c>,
+  <cy>Only in practice</c>, or <cy>Off</c>: then no SPs can be placed, and starting from your SPs works as always.
+- <cy>Same SPs in Low Detail Mode</c> (on by default): your SPs are the same with that mode and without it. The
+  level's high detail objects are created too, not drawn and not collided with, which costs part of the FPS
+  that mode gains.
+- <cy>Auto part length</c> (for the SPs you place from then on) and <cy>Auto part reserve</c>: see "Your SPs".
 - <cy>Block control in the auto part</c>: on, your clicks in the auto part do nothing; off, a click there gives
   you control right away.
 - <cy>Hide the level's startposes</c> and <cy>Notice about the level's startposes</c>: see "With other mods".
-- The auto part length, <cy>SP storage</c> and the language.
+- <cy>Check for updates</c>: once a launch, at the main menu, the mod asks GitHub for its latest version, and a
+  newer one gets a popup with a button to its page. The request tells only which mod and version is asking.
+  Off: nothing is asked.
+- <cy>SP storage</c> and the language.
+
+## Your SPs
+
+Each SP plays its own auto part length: in the SP list, its row has a slider and <cy>-</c> / <cy>+</c> by 0.1 s.
+It can always be made shorter, and longer up to the SP's reserve: with <cy>Auto part reserve</c> on (the
+default), each new SP keeps more of your run before it, 1 s (or the auto part length plus 0.3 s, if that's more).
+SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter, and back up to
+their own length.
 
 ## Coming from v0.9.0
 
@@ -34,8 +51,8 @@ files of v0.9.0 import too. The SPs as they were stay in the <cy>levels-2.2081</
 
 In the SP list, <cy>Export</c> saves the SPs you pick to a `.spcreator` file. <cy>Import</c> opens such a file:
 <cy>Add</c> adds its SPs to yours, and <cy>Replace all</c> puts them in place of yours (<cy>Save and replace</c>
-keeps yours as a version, <cy>Delete and replace</c> deletes them). SPs only fit the level version, game version
-and Low Detail Mode they were made with. Import files only from people you trust.
+keeps yours as a version, <cy>Delete and replace</c> deletes them). SPs only fit the level version and game
+version they were made with. Import files only from people you trust.
 
 <cy>Versions</c> in the SP list keeps SPs you put aside: replaced by an import, deleted with
 <cy>Save and delete</c>, or left from before a level update. Open a version to bring its SPs back, rename it, or
@@ -58,12 +75,13 @@ or SPs and versions of one level, and delete them to free up space.
   only your SPs. The level still starts where it does. To see them everywhere, turn off
   <cy>Hide the level's startposes</c> in the settings, then enter the level again.
 - **The game's own startpos list** on the pause menu shows your SPs by their names (Latin letters only).
-- **Startpos switchers** (Mega Hack, Eclipse) list your SPs. An SP placed in the current visit goes to the end of
-  their list (and of the game's own startpos list) until you enter the level again. The mod's own <cy>,</c> and
-  <cy>.</c> don't need that: they go through all your SPs in order right away, the new ones too. If a level had
-  no SPs when you entered it, Eclipse's switcher may not be there until you enter the level again. Give
-  Eclipse's switcher keys of its own: on the game's <cy>Start Pos</c> keys or on <cy>,</c> and <cy>.</c>, one press
-  moves two SPs instead of one, since both switch.
+- **Startpos switchers** (Mega Hack, Eclipse) list your SPs. Mega Hack's switcher and the game's own startpos list
+  have an SP you place or import in its place right away. Eclipse's switcher puts an SP placed since you entered the
+  level at the end of its list until you enter the level again. If a level had no SPs when you entered it, Eclipse's
+  switcher may not be there until you enter the level again. Give Eclipse's switcher keys of its own: on the game's
+  <cy>Start Pos</c> keys or on <cy>,</c> and <cy>.</c>, one press moves two SPs instead of one, since both switch.
+- **Mods that change a level's objects** (Eclipse's Layout Mode): SPs placed with such a mod are kept separately
+  from those placed without it. If the level's SPs were placed without that mod, a notice tells you to turn it off.
 - **Mega Hack**: its switcher uses the game's own startpos list and keys. <cy>Smart StartPos</c> can stay on: SPs
   start the way you placed them.
 - With <cy>Physics Bypass</c>, SPs play the same at any tick rate.
@@ -76,8 +94,6 @@ or SPs and versions of one level, and delete them to free up space.
   they stand, not of their percent: there the SP list and the <cy>,</c> and <cy>.</c> keys can go back and forth.
 - SPs placed with Low Detail Mode on in one of your own levels may not import for someone else. Until this is
   fixed, place and import such SPs with Low Detail Mode off on both sides.
-- SPs placed on a screen of another shape (16:9 and 16:10, say) start with the camera a little to the side: it
-  slides to its place during the auto part.
 - While the file window of <cy>Export</c> or <cy>Import</c> is open, don't click the game: in full screen the
   window goes behind it. If that happens, right-click the game on the taskbar and pick <cy>Close window</c>: the
   game stays open, and the file window comes back.

@@ -48,24 +48,45 @@ as they were stay in the `levels-2.2081` folder next to the mod's `levels` folde
 The game's own keys *Start Pos: Previous* and *Start Pos: Next* (in its keybinds, no keys by default) go through
 your SPs too.
 
-The **SP** button in the pause menu lists your SPs: play from one, rename, delete one or several at once. The
-clock button there sets the auto part length.
+The **SP** button in the pause menu lists your SPs: play from one, rename, delete one or several at once, set its
+auto part length of each SP. The clock button there sets the auto part length for the SPs you place from then on.
 
 ## Settings
 
 In the mod's settings:
 
 - the keys, and *SP switcher keys*: the mod's own SP switcher (the `,` and `.` keys) on or off;
-- *Auto part length*;
+- *SP recording*: to place an SP at any moment, the mod keeps a short record of your run. *Always*, *Only in
+  practice*, or *Off*: then no SPs can be placed, and starting from your SPs works as always;
+- *Same SPs in Low Detail Mode* (see "Your SPs");
+- *Auto part length* (for the SPs you place from then on) and *Auto part reserve* (see "Your SPs");
 - *Block control in the auto part*: on, your clicks in the auto part do nothing; off, a click there gives you
   control right away;
 - *Hide the level's startposes* and *Notice about the level's startposes* (see "With other mods");
+- *Check for updates* (see "Updates");
 - *SP storage* and the language.
+
+## Updates
+
+Once a launch, at the main menu, the mod asks GitHub for its latest version. If there's a newer one, a popup
+says so: **Open** goes to its page, **Later** reminds you at the next launch, and **Don't remind me** skips that
+version (a newer one is told of again). The request tells only which mod and version is asking; GitHub sees it
+as any visit to a site. With *Check for updates* off in the settings, nothing is asked.
 
 ## Your SPs
 
-- SPs are saved between sessions, for each level. They only fit the level version, game version and Low Detail
-  Mode they were made with.
+- SPs are saved between sessions, for each level. They only fit the level version and game version they were
+  made with.
+- **Auto part length.** Each SP plays its own: in the SP list, its row has a slider and − / + by 0.1 s, and its next
+  start plays the new length. It can always be made shorter, and longer up to the SP's reserve: with *Auto part
+  reserve* on (the default), each new SP keeps more of your run before it, 1 s (or the auto part length plus 0.3 s,
+  if that's more). SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter,
+  and back up to their own length. If the auto part doesn't go there the way your run did, the length stays as it
+  was, and a notice says so.
+- **Low Detail Mode.** With *Same SPs in Low Detail Mode* on (the default), your SPs are the same with that mode
+  and without it: the level's high detail objects are created too, but not drawn and not collided with. It costs
+  part of the FPS that mode gains. With the setting off, SPs placed with Low Detail Mode are kept separately from
+  the others. A level that already has SPs kept separately for Low Detail Mode keeps them so.
 - **Sharing.** In the SP list, **Export** saves the SPs you pick to a `.spcreator` file. **Import** opens such a
   file: **Add** adds its SPs to yours, and **Replace all** puts them in place of yours (**Save and replace** keeps
   yours as a version, **Delete and replace** deletes them). Import files only from people you trust. A
@@ -93,11 +114,13 @@ In the mod's settings:
   `,` and `.` go through them too.
 - **The game's own startpos list** on the pause menu (its arrows and list) shows your SPs by their names: *SP 3
   (8.2%)*, or the name you gave one, as in *Ship part (8.2%)* (Latin letters only: other names show as *SP 3*).
-- **Startpos switchers** (Mega Hack, Eclipse) list your SPs. An SP placed in the current visit goes to the end of
-  their list (and of the game's own startpos list) until you enter the level again. After you delete or replace
-  SPs, their list may keep a few extra places until then: picking one takes you on to the next SP (or to the level
-  start). The mod's own switcher (`,` and `.`) doesn't need you to enter the level again: it goes through all your
-  SPs in order right away, the new ones too.
+- **Startpos switchers** (Mega Hack, Eclipse) list your SPs. Mega Hack's switcher and the game's own startpos list
+  have an SP you place or import in its place right away. Eclipse's switcher puts an SP placed since you entered the
+  level at the end of its list until you enter the level again. After you delete or replace SPs, a switcher's list
+  may keep a few extra places until then: picking one takes you on to the next SP (or to the level start). The mod's
+  own switcher (`,` and `.`) goes through all your SPs in order right away.
+- **Mods that change a level's objects** (Eclipse's Layout Mode): SPs placed with such a mod are kept separately
+  from those placed without it. If the level's SPs were placed without that mod, a notice tells you to turn it off.
 - **Mega Hack** (checked with 9.2.0-beta.3): its switcher uses the game's own startpos list and keys
   (*Setup Keybinds* opens the game's keybinds). *Smart StartPos* can stay on: SPs start the way you placed them.
 - **Eclipse** (checked with 1.10.1): its switcher lists your SPs by their names, as the game's own list does. If
@@ -117,8 +140,6 @@ In the mod's settings:
 - SPs placed with Low Detail Mode on in one of your own levels (a copy of another level, say) may not import for
   someone else: they get *These SPs are for Low Detail Mode off: turn it off* or *These SPs are for another
   version of this level*. Until this is fixed, place and import such SPs with Low Detail Mode off on both sides.
-- SPs placed on a screen of another shape (16:9 and 16:10, say) start with the camera a little to the side: it
-  slides to its place during the auto part.
 - While the file window of **Export** or **Import** is open, don't click the game: in full screen the window
   goes behind it, and clicking the game doesn't bring it back. If that happens, right-click the game on the
   taskbar and pick *Close window*: the game stays open, and the file window comes back.

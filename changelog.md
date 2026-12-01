@@ -1,5 +1,39 @@
 # Changelog
 
+## v1.1.0
+
+### New
+
+- **Each SP has its own auto part length.** In the SP list, each SP's row has a slider and − / + by 0.1 s; the
+  SP's next start plays the new length. It can always be made shorter, and longer up to the SP's reserve: with
+  *Auto part reserve* on (the default), each new SP keeps more of your run before it, 1 s (or the auto part
+  length plus 0.3 s, if that's more). SPs with a reserve take about twice the disk space. SPs placed before
+  v1.1.0 can be made shorter, and back up to their own length.
+- **The auto part is exactly as long as set**, and the notices on placing or switching SPs show its length:
+  *SP 3/21 (8.2%) 0.6 s*.
+- **Same SPs in Low Detail Mode** (on by default): with that mode on, the level's high detail objects are
+  created too, but not drawn and not collided with, so your SPs are the same with Low Detail Mode and without it.
+  It costs part of the FPS that mode gains. A level that already has SPs kept separately for Low Detail Mode keeps
+  them so.
+- **Mods that change a level's objects** (Eclipse's Layout Mode) no longer turn SPs off: SPs placed with such a
+  mod are kept separately from those placed without it. If the level's SPs were placed without it, a notice tells
+  you to turn it off.
+- **SP recording**: *Always*, *Only in practice*, or *Off* (no SPs can be placed then; starting from your SPs
+  works as always).
+- **A popup when a new version is out.** Once a launch, at the main menu, the mod asks GitHub for its latest
+  version: **Open** goes to its page, **Later** reminds you at the next launch, **Don't remind me** skips that
+  version. *Check for updates* in the settings turns it off.
+- The game's own startpos list and Mega Hack's switcher have an SP you place or import in its place right away,
+  not at the end of the list until you enter the level again.
+
+### Fixed
+
+- SPs placed on a screen of another shape (16:9 and 16:10, say) start with the camera where the game puts it on
+  your screen: with a static camera, it no longer slides there during the auto part.
+- Deleting an SP whose file another program holds: the SP stays, and the notice says why. Before, it said
+  *Deleted*, and the SP was back the next time you entered the level.
+- After a restart, the startpos icons of SPs in view no longer flash on the screen for a moment.
+
 ## v1.0.0
 
 For Geometry Dash 2.2091 and Geode 6. For Geometry Dash 2.2081, stay on v0.9.0.
