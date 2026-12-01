@@ -242,8 +242,31 @@ uint64_t hashBytes(void const* data, size_t size, uint64_t h = FNV_OFFSET) {
 // without the mode's option keep one set. With the mode off the folder keeps the plain key (older SPs).
 constexpr std::string_view LOW_DETAIL_SUFFIX = "-ldm";
 
+// The high detail objects the game left out of a layer making its objects (Low Detail Mode), by each one's own mark
+// (GameObject::objectFromVector, leftOut()). The game leaves them out on the level's toggle (m_lowDetailModeToggled,
+// the layer's m_lowDetailMode) whether the level has the mode's option or not: a copy of a level may have the toggle
+// without the option. Each layer's, from its init (wantsHighDetail()) till it goes (layerGone()): an online level
+// makes its objects over frames, and another may be opened meanwhile.
+struct LeftOut {
+    GJBaseGameLayer* layer = nullptr;
+    int count = 0;
+};
+std::vector<LeftOut> g_leftOut;
+constexpr size_t HIGH_DETAIL_KEY = 103;  // an object's key in the level's string: high detail ("1")
+
+int leftOutOf(GJBaseGameLayer* layer) {
+    for (auto const& l : g_leftOut) {
+        if (l.layer == layer) return l.count;
+    }
+    return 0;
+}
+
+// This entry's objects are Low Detail Mode's: the game left the level's high detail objects out. A level without the
+// mode's option and without any is the same either way (one with the option keeps that mode's folder, as before).
+// Before 1.1.0 only levels with the option were asked: SPs placed in that mode in a copy without it went to the plain
+// folder (moveLowDetailSPs() moves them).
 bool lowDetail(PlayLayer* pl) {
-    return pl->m_lowDetailMode && pl->m_level->m_lowDetailMode;
+    return pl->m_lowDetailMode && (pl->m_level->m_lowDetailMode || leftOutOf(pl) > 0);
 }
 
 int highDetailObjects(PlayLayer* pl) {
@@ -1660,19 +1683,27 @@ void convertVersion2081(PlayLayer* pl, std::filesystem::path const& dir) {
     log::info("{}: {} SPs of GD {} written as this game's in {:.0f} ms, {} not", dir.filename(), done, GAME_2081, ms, failed);
 }
 
-// SPs placed with Low Detail Mode on before each mode had its own folder are in the plain one: they go
-// to the low detail folder. Their level.json tells them apart, by the number of objects. False if they
-// couldn't be moved: then they'd be seen in the wrong mode, so SPs are off in this level.
-bool moveLowDetailSPs(PlayLayer* pl, std::filesystem::path const& root, std::string const& key, matjson::Value const& info) {
-    if (!pl->m_level->m_lowDetailMode) return true;
+// SPs placed with Low Detail Mode on in the plain folder: before each mode had its own (0.9.0), or in a copy of a level
+// without the mode's option (before 1.1.0, lowDetail()). They go to the low detail folder. Their level.json tells them
+// apart, by the number of objects: this entry's in that mode, or a full entry's (Low Detail Mode off, or on with the
+// high detail objects made: keepsHighDetail()) less its high detail objects. False if they couldn't be moved: then
+// they'd be seen in the wrong mode, so SPs are off in this level. `moved`: they were.
+bool moveLowDetailSPs(PlayLayer* pl, std::filesystem::path const& root, std::string const& key, matjson::Value const& info,
+    bool& moved) {
+    moved = false;
     auto plain = root / key;
     auto low = root / (key + std::string(LOW_DETAIL_SUFFIX));
     std::error_code ec;
     if (std::filesystem::exists(low, ec) || !std::filesystem::exists(plain / "level.json", ec)) return true;
     auto saved = disk::readJson(plain / "level.json");
     if (saved.isErr()) return true;
+    // A level saved anew since (its string, where both have it: not 1.0.0's level.json) is another level as far as
+    // these SPs go: an own level given only high detail objects keeps its key (levelKey()), and its SPs of a full entry
+    // would match that mode's number of objects.
+    auto const& was = saved.unwrap();
+    if (was.contains("string") && info.contains("string") && was["string"] != info["string"]) return true;
     auto lowInfo = info;
-    if (!lowDetail(pl)) {
+    if (!lowDetail(pl) || storage::keepsHighDetail(pl)) {
         int high = highDetailObjects(pl);
         if (high == 0) return true;  // the same objects either way
         lowInfo["objects"] = static_cast<int>(pl->m_objects->count()) - high;
@@ -1680,6 +1711,7 @@ bool moveLowDetailSPs(PlayLayer* pl, std::filesystem::path const& root, std::str
     if (!sameLevel(saved.unwrap(), lowInfo)) return true;
     std::filesystem::rename(plain, low, ec);
     log::info("SPs of {} were placed with Low Detail Mode on: moved to {} ({})", key, low, ec ? ec.message() : "ok");
+    moved = !ec;
     return !ec;
 }
 
@@ -1960,7 +1992,11 @@ bool wantsHighDetail(PlayLayer* pl, GJGameLevel* level) {
     }
     g_highDetail = {};
     g_highDetail.layer = pl;
-    if (!level || !level->m_lowDetailModeToggled || !level->m_lowDetailMode) return false;
+    std::erase_if(g_leftOut, [pl](LeftOut const& l) { return l.layer == pl; });
+    g_leftOut.push_back({pl, 0});
+    // The level's toggle, with the mode's option or without (lowDetail()): without any high detail objects to make,
+    // the entry is a full one all the same.
+    if (!level || !level->m_lowDetailModeToggled) return false;
     if (!Mod::get()->getSettingValue<bool>("ldm-shared")) return false;
     // The SPs placed in that mode before keep its numbering, and their folder.
     if (oldLowDetailSPsOf(level)) {
@@ -1980,6 +2016,13 @@ bool makesHighDetail(GJBaseGameLayer* layer) {
 void madeForHighDetail(GameObject* obj) {
     g_highDetail.made++;
     g_highDetail.notMade += !obj;
+}
+
+void leftOut(GJBaseGameLayer* layer, std::vector<std::string> const& values) {
+    if (values.size() <= HIGH_DETAIL_KEY || values[HIGH_DETAIL_KEY] != "1") return;
+    for (auto& l : g_leftOut) {
+        if (l.layer == layer) l.count++;
+    }
 }
 
 bool keepsHighDetail(PlayLayer* pl) {
@@ -2012,6 +2055,12 @@ void keepHighDetailOut(PlayLayer* pl) {
     }
     // From now on every high detail object of the layer is out (the game makes none after the level's own).
     h.ready = true;
+    // A level without any (a copy of one, the toggle without the mode's option: wantsHighDetail()) is a full entry
+    // with nothing to keep out: the section hooks stay off (keepingOut()), as without the mode.
+    if (h.out.empty()) {
+        log::info("Low Detail Mode: the level has no high detail objects, a full entry ({} objects made)", h.made);
+        return;
+    }
     g_keptOutLayers.push_back(pl);
     log::info("High detail objects made in Low Detail Mode and kept out of play: {} ({} objects made from the level's "
         "string that way)", h.out.size(), h.made);
@@ -2041,6 +2090,7 @@ bool highDetailFailed(PlayLayer* pl) {
 
 void layerGone(PlayLayer* pl) {
     if (g_highDetail.layer == pl) g_highDetail = {};
+    std::erase_if(g_leftOut, [pl](LeftOut const& l) { return l.layer == pl; });
     if (g_highDetailCut == pl) g_highDetailCut = nullptr;
     if (std::erase(g_keptOutLayers, static_cast<GJBaseGameLayer*>(pl)) > 0) {
 #ifdef SPC_SMOKE
@@ -2134,6 +2184,7 @@ text::Msg offMsg() {
         case Notice::OutOfOrder: return text::Msg::OutOfOrder;
         case Notice::CantMoveAside: return text::Msg::CantMoveAside;
         case Notice::CantMoveLowDetail: return text::Msg::CantMoveLowDetail;
+        case Notice::SPsMovedForLowDetail: return text::Msg::SPsMovedForLowDetail;
         default: return text::Msg::CantSave;
     }
 }
@@ -2178,9 +2229,22 @@ Loaded load(PlayLayer* pl) {
         out.notice = g_offBecause = Notice::CantMoveAside;
         return out;
     }
-    if (!fullNumbering() && !moveLowDetailSPs(pl, root, plainKey, info)) {
+    // Not with another mod's set of objects: its SPs have a folder of their own.
+    bool movedLow = false;
+    if (g_full.set.empty() && !moveLowDetailSPs(pl, root, plainKey, info, movedLow)) {
         out.notice = g_offBecause = Notice::CantMoveLowDetail;
         return out;
+    }
+    // Just moved to that mode's folder, in that mode with the high detail objects made (a full entry's numbering): they
+    // load from the next entry, which keeps them apart as that mode's (wantsHighDetail(), oldLowDetailSPsOf()). SPs off
+    // here till then: one placed now would go with the full entry's, and not be seen in that mode.
+    if (movedLow && keepsHighDetail(pl)) {
+        out.notice = g_offBecause = Notice::SPsMovedForLowDetail;
+        return out;
+    }
+    if (pl->m_lowDetailMode && !pl->m_level->m_lowDetailMode && leftOutOf(pl) > 0) {
+        log::info("Low Detail Mode in a level without its option (a copy of a level?): {} high detail objects left out, "
+            "its SPs as that mode's", leftOutOf(pl));
     }
     auto infoPath = dir / "level.json";
     std::error_code ec;
@@ -2377,9 +2441,7 @@ Loaded load(PlayLayer* pl) {
         else if (!g_full.set.empty()) {
             if (hasSPFiles(root / levelKeyOnly)) out.notice = Notice::SPsWithoutOtherMod;
         }
-        else if (pl->m_level->m_lowDetailMode && hasSPFiles(root / (plainKey + std::string(LOW_DETAIL_SUFFIX)))) {
-            out.notice = Notice::SPsWithLowDetail;
-        }
+        else if (hasSPFiles(root / (plainKey + std::string(LOW_DETAIL_SUFFIX)))) out.notice = Notice::SPsWithLowDetail;
         else if (otherSetSPs(root, plainKey)) out.notice = Notice::SPsWithOtherMod;
     }
     return out;

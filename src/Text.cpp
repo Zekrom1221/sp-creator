@@ -56,6 +56,8 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"Save", "Сохранить"},
     {"Your SPs here are for Low Detail Mode: turn it on", "Твои SP здесь — для Low Detail Mode: включи его"},
     {"Your SPs here are for Low Detail Mode off: turn it off", "Твои SP здесь — без Low Detail Mode: выключи его"},
+    {"Your SPs placed here with Low Detail Mode are kept separately now: re-enter the level",
+        "Твои SP, поставленные здесь с Low Detail Mode, теперь хранятся отдельно: перезайди в уровень"},
     {"Your SPs here are for a mod that changes the level's objects", "Твои SP здесь — для мода, который меняет объекты уровня"},
     {"Your SPs here are for the level without the mod that changes its objects: turn it off", "Твои SP здесь — без мода, который меняет объекты уровня: выключи его"},
     {"Export", "Экспорт"},

@@ -1979,6 +1979,7 @@ void notifyLoaded(storage::Loaded const& loaded, size_t count) {
         case Notice::CantMoveLowDetail: notify(warn, Msg::CantMoveLowDetail); break;
         case Notice::SPsWithLowDetail: notify(warn, Msg::SPsWithLowDetail); break;
         case Notice::SPsWithoutLowDetail: notify(warn, Msg::SPsWithoutLowDetail); break;
+        case Notice::SPsMovedForLowDetail: notify(warn, Msg::SPsMovedForLowDetail); break;
         case Notice::SPsWithOtherMod: notify(warn, Msg::SPsWithOtherMod); break;
         case Notice::SPsWithoutOtherMod: notify(warn, Msg::SPsWithoutOtherMod); break;
     }
@@ -2442,12 +2443,20 @@ class $modify(SPCHandStartPoses, PlayLayer) {
 // Low Detail Mode with its high detail objects made too (storage::makesHighDetail()): the game asks of each object it
 // makes from the level's string whether to leave high detail ones out — in the layer's init, or in the frames after it
 // (an online level from its page). For that layer it's told not to; the level's own Low Detail Mode isn't touched.
+// Otherwise the ones it leaves out are counted (storage::leftOut()).
 class $modify(SPCLevelObjects, GameObject) {
     static GameObject* objectFromVector(std::vector<std::string>& values, std::vector<void*>& present,
         GJBaseGameLayer* layer, bool lowDetail) {
-        if (!lowDetail || !storage::makesHighDetail(layer)) return GameObject::objectFromVector(values, present, layer, lowDetail);
+        if (!lowDetail) return GameObject::objectFromVector(values, present, layer, lowDetail);
+        if (!storage::makesHighDetail(layer)) {
+            auto obj = GameObject::objectFromVector(values, present, layer, lowDetail);
+            if (!obj) storage::leftOut(layer, values);
+            return obj;
+        }
         auto obj = GameObject::objectFromVector(values, present, layer, false);
         storage::madeForHighDetail(obj);
+        // Left out all the same (another mod): the entry may fall back to that mode's (keepHighDetailOut()).
+        if (!obj) storage::leftOut(layer, values);
         return obj;
     }
 };

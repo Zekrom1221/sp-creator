@@ -42,6 +42,7 @@ namespace text {
         Save,
         SPsWithLowDetail,
         SPsWithoutLowDetail,
+        SPsMovedForLowDetail,
         SPsWithOtherMod,
         SPsWithoutOtherMod,
         // Export and import.

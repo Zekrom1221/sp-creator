@@ -3207,6 +3207,43 @@ void nextAction() {
             pl->m_lowDetailMode, pl->m_level->m_lowDetailMode, pl->m_level->m_lowDetailModeToggled, pl->m_objects->count(), high);
         return next();
     }
+    // "strcount:<tag>": the level string's objects, and those of them marked high detail (key 103), against what
+    // the layer made.
+    if (op == "strcount") {
+        auto start = std::chrono::steady_clock::now();
+        auto raw = std::string(ZipUtils::decompressString(pl->m_level->m_levelString, false, 0));
+        auto parts = utils::string::split(raw, ";");
+        size_t objects = 0, high = 0;
+        std::map<int, int> byId;  // object ID: in the layer minus in the string
+        for (size_t i = 1; i < parts.size(); i++) {
+            if (parts[i].empty()) continue;
+            objects++;
+            auto fields = utils::string::split(parts[i], ",");
+            bool isHigh = false;
+            int id = 0;
+            for (size_t k = 0; k + 1 < fields.size(); k += 2) {
+                if (fields[k] == "103") isHigh = fields[k + 1] == "1";
+                if (fields[k] == "1") id = utils::numFromString<int>(fields[k + 1]).unwrapOr(0);
+            }
+            high += isHigh;
+            if (!isHigh || !pl->m_lowDetailMode) byId[id]--;
+        }
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) byId[obj->m_objectID]++;
+        std::vector<std::string> extra;
+        for (auto const& [id, n] : byId) {
+            if (n != 0) extra.push_back(fmt::format("{}:{:+}", id, n));
+        }
+        log::info("Smoke test: STRCOUNT {}: objects by ID, the layer's against the string's: [{}]", rest, fmt::join(extra, " "));
+        if (!parts.empty()) log::info("Smoke test: STRCOUNT {}: header {}", rest, parts[0].substr(0, 300));
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        int made = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) made += obj->m_isHighDetail;
+        log::info("Smoke test: STRCOUNT {}: string {} objects, {} high detail, {} without them; layer {} objects, {} high "
+            "detail made; Low Detail Mode {} (level has it {}, toggled {}); {} bytes compressed, {} raw, {:.1f} ms", rest,
+            objects, high, objects - high, pl->m_objects->count(), made, pl->m_lowDetailMode, pl->m_level->m_lowDetailMode,
+            pl->m_level->m_lowDetailModeToggled, pl->m_level->m_levelString.size(), raw.size(), ms);
+        return next();
+    }
     if (op == "objects") {
         std::set<int> ids;
         for (auto const& id : utils::string::split(args.size() > 0 ? args[0] : std::string(), ",")) {

@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- Low Detail Mode in your own levels (a copy of another level, say): SPs placed with it now import for others, and
+  with *Same SPs in Low Detail Mode* they're the same as without it. SPs placed that way before are kept separately
+  for that mode; once, a notice may ask you to re-enter the level.
 - SPs placed on a screen of another shape (16:9 and 16:10, say) start with the camera where the game puts it on
   your screen: with a static camera, it no longer slides there during the auto part.
 - Deleting an SP whose file another program holds: the SP stays, and the notice says why. Before, it said

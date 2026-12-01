@@ -32,6 +32,9 @@ namespace storage {
         // None here, but some placed with Low Detail Mode on / off, which only fit that mode.
         SPsWithLowDetail,
         SPsWithoutLowDetail,
+        // Some placed with Low Detail Mode on in the plain folder (a copy of a level without the mode's option, before
+        // 1.1.0) were moved to that mode's own just now: they load from the next entry.
+        SPsMovedForLowDetail,
         // None here, but some placed with another mod's set of objects (Eclipse's Layout Mode) / without it.
         SPsWithOtherMod,
         SPsWithoutOtherMod,
@@ -76,6 +79,9 @@ namespace storage {
     bool wantsHighDetail(PlayLayer* pl, GJGameLevel* level);  // at the layer's init: this entry will
     bool makesHighDetail(GJBaseGameLayer* layer);               // asked for each object the game makes from the string
     void madeForHighDetail(GameObject* obj);                    // what it made then
+    // An object the game didn't make in Low Detail Mode, from its values in the level's string (by key): a high detail
+    // one counts as left out (lowDetail() in Storage.cpp).
+    void leftOut(GJBaseGameLayer* layer, std::vector<std::string> const& values);
     bool keepsHighDetail(PlayLayer* pl);
     void keepHighDetailOut(PlayLayer* pl);
     bool keptOut(GJBaseGameLayer* layer, GameObject* obj);

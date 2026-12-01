@@ -92,8 +92,6 @@ or SPs and versions of one level, and delete them to free up space.
 
 - Where a level's gameplay is rotated or goes back (up the screen, or to the left), SPs are in the order of where
   they stand, not of their percent: there the SP list and the <cy>,</c> and <cy>.</c> keys can go back and forth.
-- SPs placed with Low Detail Mode on in one of your own levels may not import for someone else. Until this is
-  fixed, place and import such SPs with Low Detail Mode off on both sides.
 - While the file window of <cy>Export</c> or <cy>Import</c> is open, don't click the game: in full screen the
   window goes behind it. If that happens, right-click the game on the taskbar and pick <cy>Close window</c>: the
   game stays open, and the file window comes back.
