@@ -112,6 +112,7 @@ struct Playback {
     Holds userHolds{};  // what the player physically holds meanwhile
     // Largest difference from the original run: in the auto part before guiding, then after the handoff.
     float autoX = 0, autoY = 0, autoCam = 0;
+    float camShift = 0;  // the camera across at the spawn against the run's: an SP placed on a screen of another shape
     float tailX = 0, tailY = 0, tailCam = 0;
     bool formKept = false;  // another mod's form switch before the first step left out (othersSwitchForm)
 };
@@ -510,13 +511,15 @@ void forcePlayer(PlayerObject* p, PlayerFrame const& f) {
 }
 
 // Compares with refs[i], or a step either side of it: PlayerObject::m_position sometimes shows the
-// previous step's position for a step (in the recording or now), without the run being off.
-void trackDiff(Frame const& now, std::vector<Frame> const& refs, size_t i, float& x, float& y, float& cam) {
+// previous step's position for a step (in the recording or now), without the run being off. The camera across is
+// compared with the run's moved by `camShift` (Playback::camShift).
+void trackDiff(Frame const& now, std::vector<Frame> const& refs, size_t i, float& x, float& y, float& cam,
+    float camShift = 0) {
     float bestX = 0, bestY = 0, bestCam = 0, best = INFINITY;
     for (size_t j = i > 0 ? i - 1 : 0; j <= i + 1 && j < refs.size(); j++) {
         auto const& ref = refs[j];
         float dx = std::abs(now.x - ref.x), dy = std::abs(now.p1.y - ref.p1.y);
-        float dc = std::max(std::abs(now.camX - ref.camX), std::abs(now.camY - ref.camY));
+        float dc = std::max(std::abs(now.camX - ref.camX - camShift), std::abs(now.camY - ref.camY));
         if (std::max(dx, dy) < best) {
             best = std::max(dx, dy);
             bestX = dx;
@@ -759,6 +762,14 @@ void addObjectFor(PlayLayer* pl, StartPoint& sp) {
     }
     storage::numberObject(pl, obj);
     sp.object = obj;
+}
+
+// The game's own list of startposes (m_startPosObjects: its startpos keys and its list go through it, and Mega Hack's
+// switcher) in the order the game puts it in as the level starts. Else an SP placed or imported stays at its end, and
+// a deleted SP's object given to a new SP stays where it was, till the level is entered again. The pause menu's picker
+// has a list of its own, made as the menu opens.
+void sortGameList(PlayLayer* pl) {
+    if (pl->m_startPosObjects) pl->sortStartPosObjects();
 }
 
 // As the level finishes making its objects, where other mods' switchers take its startposes (Eclipse's sorts them
@@ -1258,6 +1269,11 @@ void keepCut() {
         pb.cutDrift);
 }
 
+// The game's camera at an SP's spawn against the run's, across: within 2 units on the screen the SP was placed on, 23
+// and more on a screen of another shape (16:9 against 16:10 at the zooms the levels had), nothing between (510 starts
+// in 25 levels). Further off on the same screen too where the run's camera was still catching up at the level's start.
+constexpr float CAM_SAME_SCREEN = 8.f;
+
 // `unit`: the step's time in steps (stepUnit). The auto part goes by time: at the game's own rate step k plays
 // frame k, at another the frames go by as fast as the time does.
 void playStep(PlayLayer* pl, double unit) {
@@ -1271,18 +1287,29 @@ void playStep(PlayLayer* pl, double unit) {
     pb.cursor += unit;
     if (k == 0) {
         undoOthersAtSpawn(pl, sp);
-        // Loading the checkpoint puts the camera on its target instead of where it was (up to 15 units
-        // off in BPATA), and the next frames would ease back from there: start where the run had it.
+        // Loading the checkpoint puts the camera on its target instead of where it was (tens of units off in height in
+        // BPATA's static camera), and the next frames would ease back from there: start where the run had it. Across,
+        // on a screen of another shape (placed on 16:9, played on 16:10) the run's place is off by the difference, 23
+        // units and more: there the game's own. Where the camera follows the player the game puts it back there at
+        // once anyway; a static camera (Dash) would start where the other screen had it and slide over all the auto
+        // part.
         auto const& f = sp.frames.front();
         auto& gs = pl->m_gameState;
-        gs.m_cameraPosition = gs.m_cameraLastPosition = CCPoint(f.camX, f.camY);
+        float across = gs.m_cameraPosition.x - f.camX;
+        bool otherScreen = std::abs(across) > CAM_SAME_SCREEN;
+        pb.camShift = otherScreen ? across : 0.f;
+        if (otherScreen) {
+            log::info("SP {}: the camera across as the game puts it at the spawn, {:+.1f} from the run's (the SP placed "
+                "on a screen of another shape, or its run's camera still catching up at the level's start)", sp.id, across);
+        }
+        gs.m_cameraPosition = gs.m_cameraLastPosition = CCPoint(otherScreen ? gs.m_cameraPosition.x : f.camX, f.camY);
     }
     auto now = captureFrame(pl);
     int n = sp.handoff();
     if (pb.controlling && c < n - SAME_TIME) {
         int i = static_cast<int>(std::lround(c));
         bool whole = std::abs(c - i) < SAME_TIME;
-        trackDiff(now, sp.frames, std::min(i, n - 1), pb.autoX, pb.autoY, pb.autoCam);
+        trackDiff(now, sp.frames, std::min(i, n - 1), pb.autoX, pb.autoY, pb.autoCam, pb.camShift);
         if (pb.cut) {
             float y = 0, cam = 0;
             trackDiff(now, sp.frames, std::min(i, n - 1), pb.cutDrift, y, cam);
@@ -1317,7 +1344,7 @@ void playStep(PlayLayer* pl, double unit) {
     if (pb.controlling) endAutoPart(pl, false);
     long t = std::lround(c - n);
     if (t >= 0 && static_cast<size_t>(t) < tail.size()) {
-        trackDiff(now, tail, static_cast<size_t>(t), pb.tailX, pb.tailY, pb.tailCam);
+        trackDiff(now, tail, static_cast<size_t>(t), pb.tailX, pb.tailY, pb.tailCam, pb.camShift);
         return;
     }
     log::info("SP {}: {} steps after the handoff, largest difference from the original run: x {:.3f}, y {:.3f}, camera {:.3f}",
@@ -1629,6 +1656,7 @@ bool placeSP() {
     auto at = std::upper_bound(sps.begin(), sps.end(), sp->x, [](float x, auto const& o) { return x < o->x; });
     sps.insert(at, sp);
     addObjectFor(pl, *sp);
+    sortGameList(pl);
     choose(sp);
     // The run after the handoff, for a look at how starts from the SP go on from there: what's recorded of it so far,
     // and the rest as it comes (collectTail).
@@ -2153,6 +2181,7 @@ ImportResult import(std::vector<Incoming> const& files, Replace replace) {
         s.sps.insert(at, sp);
         addObjectFor(pl, *sp);
     }
+    sortGameList(pl);
     storage::saveNames(s.sps);
     log::info("Imported {} SPs ({} failed){}: {} in the level", out.added, out.failed,
         replace == Replace::No ? std::string()
@@ -2567,6 +2596,7 @@ class $modify(SPCPlayLayer, PlayLayer) {
         // After the level's objects and its anticheat spike: theirs keep their places in m_objects (and so
         // their unique IDs) whatever the SPs. Each SP takes the object made for it early (madeEarly).
         for (auto const& sp : g_session.sps) addObjectFor(this, *sp);
+        sortGameList(this);
         notifyLoaded(loaded, g_session.sps.size());
         if (g_session.levelShown) levelStartPosNotice(g_session.levelStartPoses.size(), false);
         else levelStartPosNotice(hiddenCount, true);

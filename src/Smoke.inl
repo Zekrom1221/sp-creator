@@ -103,6 +103,7 @@ struct SmokeTest {
     int autoPartPresses = 0;   // presses that came in while the auto part had the buttons (another mod's clicker)
     bool snapshots = true;     // "snapshots:off": the mod makes no hidden checkpoints (no SPs can be placed then)
     float watchX = NAN;        // "watch:<x>": the speed portals placed at this x, where they are, every few steps
+    int camWatch = 0;          // "camwatch:<steps>": the camera every few steps for that many steps (CAM)
     float checkpointAtX = NAN; // "checkpoint_at:<x>": a practice checkpoint of the game's own once the player is there
     bool active = false;
     std::vector<float> placeAtX;
@@ -609,8 +610,22 @@ void logSwitchers(std::string_view when) {
             }
             return sps ? fmt::format("{} ({} of SPs)", n, ofSPs) : fmt::format("{}", n);
         };
-        lists = fmt::format("m_startPosObjects {}, for the current mode {}", count(pl->m_startPosObjects, true),
-            count(pl->getStartPosObjectsForCurrentMode(), true));
+        // Its order: each one's x (r: a deleted SP's object set aside, h: the level's, hidden).
+        auto order = [](CCArray* a) {
+            std::vector<std::string> xs;
+            if (a) {
+                for (auto o : CCArrayExt<CCObject*>(a)) {
+                    auto obj = typeinfo_cast<StartPosObject*>(o);
+                    if (!obj) continue;
+                    xs.push_back(fmt::format("{:.0f}{}", obj->getPositionX(),
+                        isRetired(obj) ? "r" : storage::isHidden(obj) ? "h" : ""));
+                }
+            }
+            return fmt::format("[{}]", fmt::join(xs, " "));
+        };
+        lists = fmt::format("m_startPosObjects {} {}, for the current mode {} {}", count(pl->m_startPosObjects, true),
+            order(pl->m_startPosObjects), count(pl->getStartPosObjectsForCurrentMode(), true),
+            order(pl->getStartPosObjectsForCurrentMode()));
     }
     log::info("Smoke test: switchers {}: labels [{}], {} SPs, {} objects made, {} deleted SPs' objects spare; {}", when,
         fmt::join(labels, ", "), g_session.sps.size(), g_session.objectsMade, g_session.retired.size(), lists);
@@ -2749,10 +2764,12 @@ void nextAction() {
         };
         auto label = [pause, what, pl] {
             auto count = [](CCArray* a) { return a ? static_cast<int>(a->count()) : -1; };
-            return fmt::format("label \"{}\", index {}, the game's startpos {}; m_startPosObjects {}, for the current mode {}",
+            return fmt::format("label \"{}\", index {}, the game's startpos {}; m_startPosObjects {}, for the current mode {}, "
+                "the picker's list {}",
                 pause->m_startposLabel ? std::string(pause->m_startposLabel->getString()) : std::string("none"),
                 pause->m_startPosIndex, pl->m_startPosObject ? what(pl->m_startPosObject) : std::string("none"),
-                count(pl->m_startPosObjects), count(pl->getStartPosObjectsForCurrentMode()));
+                count(pl->m_startPosObjects), count(pl->getStartPosObjectsForCurrentMode()),
+                !pause->m_startPositions ? "none" : pause->m_startPositions == pl->m_startPosObjects ? "m_startPosObjects" : "its own");
         };
         if (rest == "label") {
             log::info("Smoke test: GD PAUSE label: {}", label());
@@ -3129,6 +3146,10 @@ void nextAction() {
     }
     if (op == "watch") {
         g_smoke.watchX = rest == "off" ? NAN : utils::numFromString<float>(rest).unwrapOr(NAN);
+        return next();
+    }
+    if (op == "camwatch") {
+        g_smoke.camWatch = utils::numFromString<int>(rest).unwrapOr(0);
         return next();
     }
     // The level's objects of the given IDs between two x ("objects:200,201,202,203,1334:0:3000"): where, groups,
@@ -3687,6 +3708,22 @@ void beforeStep(PlayLayer* pl) {
         if (g_play.sp && g_play.controlling && g_play.step == 0) {
             g_smoke.autoPartPresses = 0;
             if (g_smoke.speedLog) dumpCommands(pl, fmt::format("SP {} auto part starts", g_play.sp->id), 2);
+        }
+        // The camera against the player, in the auto part and after it: its zoom, offset and static camera (x, y).
+        if (g_smoke.camWatch > 0) {
+            g_smoke.camWatch--;
+            if (g_rec.step % 4 == 0) {
+                auto const& gs = pl->m_gameState;
+                float x = pl->m_player1->m_position.x;
+                log::info("Smoke test: CAM step {}: player {:.1f},{:.1f}, camera {:.1f},{:.1f}, x - camera {:.1f}, zoom {:.3f}, "
+                    "offset {:.1f},{:.1f}, static active {:.0f},{:.0f} position {:.1f},{:.1f} target {:.1f},{:.1f} follow {:.0f},{:.0f}, "
+                    "screen {:.1f}, auto part {}", g_rec.step, x, pl->m_player1->m_position.y, gs.m_cameraPosition.x,
+                    gs.m_cameraPosition.y, x - gs.m_cameraPosition.x, gs.m_cameraZoom, gs.m_cameraOffset.x, gs.m_cameraOffset.y,
+                    gs.m_staticCameraActive.x, gs.m_staticCameraActive.y, gs.m_staticCameraPosition.x, gs.m_staticCameraPosition.y,
+                    gs.m_staticCameraTarget.x, gs.m_staticCameraTarget.y, gs.m_staticFollow.x, gs.m_staticFollow.y,
+                    CCDirector::get()->getWinSize().width,
+                    g_play.sp && g_play.controlling ? fmt::format("SP {} step {}", g_play.sp->id, g_play.step) : std::string("none"));
+            }
         }
         // The speed portals placed at watchX: where they are now, and the player.
         if (!std::isnan(g_smoke.watchX) && g_rec.step % 8 == 0) {
