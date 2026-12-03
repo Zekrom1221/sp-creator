@@ -243,7 +243,7 @@ protected:
         if (hasOwn()) {
             rows.push_back(this->row(m_picked.contains(OWN), !m_level.open, [this](bool on) { this->pick(OWN, on); },
                 text::format(Msg::StorageCurrent, m_level.sps, text::size(m_level.spBytes)),
-                m_level.open ? str(Msg::StorageOpenLevel) : "", NOTE_COLOR, nullptr, id("own")));
+                m_level.open ? text::capitalized(str(Msg::StorageOpenLevel)) : "", NOTE_COLOR, nullptr, id("own")));
         }
         for (size_t i = 0; i < m_level.versions.size(); i++) {
             auto const& v = m_level.versions[i];

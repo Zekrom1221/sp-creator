@@ -75,10 +75,10 @@ namespace ui {
         }
     }
 
-    // goldFont has no Cyrillic letters: the mod's font, coloured like it.
+    // goldFont has no Cyrillic letters: the mod's font, in text::TITLE_COLOR.
     template <class P>
     void setGoldTitle(P* popup, std::string const& title) {
         popup->setTitle(title, text::fontFor(title, true));
-        if (std::string_view(text::fontFor(title, true)) != "goldFont.fnt") popup->titleLabel()->setColor({255, 210, 60});
+        if (std::string_view(text::fontFor(title, true)) != "goldFont.fnt") popup->titleLabel()->setColor(text::TITLE_COLOR);
     }
 }

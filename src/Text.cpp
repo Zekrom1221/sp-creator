@@ -190,18 +190,18 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"Don't remind me", "Не напоминать"},
     {"\"Don't remind me\" is about this version only", "«Не напоминать» — только об этой версии"},
     {"Couldn't delete {}: {}", "Не получилось удалить {}: {}"},
-    {"Repeat a part", "Повтор отрезка"},
-    {"From", "С"},
+    {"Repeat a part", "Повтор части"},
+    {"From", "От"},
     {"To", "До"},
     {"Passes", "Пройти"},
     {"Endless", "Бесконечно"},
     {"In a row", "Подряд"},
-    {"a death sets the count back to 0", "смерть обнуляет счёт"},
+    {"A death sets the count back to 0", "Смерть обнуляет счёт"},
     {"Pass count", "Счёт проходов"},
     {"Start", "Начать"},
     {"Turn off", "Выключить"},
-    {"your own percent", "свой процент"},
-    {"the level end", "конец уровня"},
+    {"Your own percent", "Свой процент"},
+    {"Level end", "Конец уровня"},
     {"The end must be past the start", "Конец должен быть дальше начала"},
     {"Pick how many passes, or Endless", "Выбери, сколько раз пройти, или «Бесконечно»"},
     {"On now: {}", "Сейчас идёт: {}"},
@@ -209,12 +209,12 @@ constexpr std::array<Entry, static_cast<size_t>(Msg::Count)> TEXTS = {{
     {"In a row {}/{}", "Подряд {}/{}"},
     {"Passed: {}", "Пройдено: {}"},
     {"In a row: {}", "Подряд: {}"},
-    {"Part passed: {} of {}", "Отрезок пройден: {} из {}"},
-    {"Part passed in a row: {} of {}", "Отрезок пройден подряд: {} из {}"},
-    {"Repeat a part is off", "Повтор отрезка выключен"},
-    {"Repeat a part is off: practice mode", "Повтор отрезка выключен: практика"},
-    {"Repeat a part works in normal mode only", "Повтор отрезка — только в обычном режиме"},
-    {"No part picked yet: the repeat button in the SP list", "Отрезок не выбран: кнопка повтора в списке SP"},
+    {"Part passed: {} of {}", "Часть пройдена: {} из {}"},
+    {"Part passed in a row: {} of {}", "Часть пройдена подряд: {} из {}"},
+    {"Repeat a part is off", "Повтор части выключен"},
+    {"Repeat a part is off: practice mode", "Повтор части выключен: практика"},
+    {"Repeat a part works in normal mode only", "Повтор части — только в обычном режиме"},
+    {"No part picked yet: the repeat button in the SP list", "Часть не выбрана: кнопка повтора в списке SP"},
     {"{:.1f}–{:.1f}%", "{:.1f}–{:.1f}%"},
     {"Damaged reserve files of SPs: {}. Their auto part stays as it was",
         "Повреждены файлы запаса у SP: {}. Их авто-часть осталась прежней"},
@@ -266,6 +266,28 @@ std::string percents(std::vector<float> const& percents) {
     return fmt::format("{}", fmt::join(parts, ", "));
 }
 
+std::string capitalized(std::string text) {
+    if (text.empty()) return text;
+    auto& c0 = reinterpret_cast<unsigned char&>(text[0]);
+    if (c0 >= 'a' && c0 <= 'z') {
+        c0 = static_cast<unsigned char>(c0 - 'a' + 'A');
+        return text;
+    }
+    if (text.size() < 2) return text;
+    auto& c1 = reinterpret_cast<unsigned char&>(text[1]);
+    // UTF-8: а-п D0 B0-BF → А-П D0 90-9F; р-я D1 80-8F → Р-Я D0 A0-AF; ё D1 91 → Ё D0 81.
+    if (c0 == 0xD0 && c1 >= 0xB0 && c1 <= 0xBF) c1 = static_cast<unsigned char>(c1 - 0x20);
+    else if (c0 == 0xD1 && c1 >= 0x80 && c1 <= 0x8F) {
+        c0 = 0xD0;
+        c1 = static_cast<unsigned char>(c1 + 0x20);
+    }
+    else if (c0 == 0xD1 && c1 == 0x91) {
+        c0 = 0xD0;
+        c1 = 0x81;
+    }
+    return text;
+}
+
 std::string date(std::time_t time) {
     std::tm tm{};
     if (time <= 0 || localtime_s(&tm, &time) != 0) return "?";
@@ -291,7 +313,7 @@ char const* fontFor(std::string const& str, bool title) {
 CCLabelBMFont* label(std::string const& str, bool title) {
     auto font = fontFor(str, title);
     auto label = CCLabelBMFont::create(str.c_str(), font);
-    if (title && std::string_view(font) != "goldFont.fnt") label->setColor({255, 210, 60});
+    if (title && std::string_view(font) != "goldFont.fnt") label->setColor(TITLE_COLOR);
     return label;
 }
 

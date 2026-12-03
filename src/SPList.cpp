@@ -606,7 +606,8 @@ protected:
         Ref<VersionsPopup> self = this;
         bool named = !v.name.empty();
         auto title = named ? v.name : text::format(Msg::VersionTitle, text::date(v.time));
-        auto message = named ? fmt::format("{}, {}, {}", text::date(v.time), reason(v), info(v)) : fmt::format("{}, {}", reason(v), info(v));
+        auto message = named ? fmt::format("{}, {}, {}", text::date(v.time), reason(v), info(v))
+            : fmt::format("{}, {}", text::capitalized(reason(v)), info(v));
         auto color = NOTE_COLOR;
         if (auto const& p = pack.unwrap(); p.movedOver) {
             message = text::format(Msg::VersionMovedOver, p.items.size());
@@ -813,8 +814,9 @@ class LoopPopup : public Popup {
 protected:
     static constexpr float WIDTH = 360.f, HEIGHT = 290.f;
     static constexpr float NAME_X = -WIDTH / 2 + 22.f;  // the rows' names
-    static constexpr float PICK_X = 30.f;               // the middle of what's picked in a row
+    static constexpr float PICK_X = 30.f;               // the middle of what's picked in a row: one column
     static constexpr float ARROW_AT = 92.f;             // its arrows, from there
+    static constexpr float FIELD_WIDTH = 70.f;          // the end's percent and the passes, one above the other
     static constexpr float SECOND_X = 20.f;             // the second column of checkboxes
     static constexpr float FROM_Y = 88.f, TO_Y = 54.f, TO_NOTE_Y = 36.f, COUNT_Y = 10.f;
     static constexpr float CHECK_Y = -22.f, IN_ROW_Y = -50.f, HINT_Y = -80.f;
@@ -857,15 +859,16 @@ protected:
         this->arrows(FROM_Y, "loop-from", [this](int dir) { this->stepFrom(dir); });
 
         // To: a percent, typed or one of the SPs' past the start (the arrows), 100: the level's end.
-        m_percent = TextInput::create(70.f, "0");
+        m_percent = TextInput::create(FIELD_WIDTH, "0");
         m_percent->setFilter("0123456789.");
         m_percent->setMaxCharCount(5);
         m_percent->setCallback([this](std::string const& typed) { this->typedPercent(typed); });
         m_percent->setID("loop-to-percent"_spr);
-        m_mainLayer->addChildAtPosition(m_percent, Anchor::Center, {PICK_X - 8.f, TO_Y});
+        m_mainLayer->addChildAtPosition(m_percent, Anchor::Center, {PICK_X, TO_Y});
+        // Beside the field, out of the column.
         auto sign = CCLabelBMFont::create("%", "bigFont.fnt");
         sign->setScale(0.55f);
-        m_mainLayer->addChildAtPosition(sign, Anchor::Center, {PICK_X + 40.f, TO_Y});
+        m_mainLayer->addChildAtPosition(sign, Anchor::Center, {PICK_X + FIELD_WIDTH / 2 + 13.f, TO_Y});
         this->arrows(TO_Y, "loop-to", [this](int dir) { this->stepTo(dir); });
         m_toNote = text::label("");
         m_toNote->setColor(NOTE_COLOR);
@@ -873,7 +876,7 @@ protected:
         m_mainLayer->addChildAtPosition(m_toNote, Anchor::Center, {PICK_X, TO_NOTE_Y});
 
         // Passes: typed, or -/+; endless: "∞" in their place.
-        m_count = TextInput::create(60.f, "0");
+        m_count = TextInput::create(FIELD_WIDTH, "0");
         m_count->setCommonFilter(CommonFilter::Uint);
         m_count->setMaxCharCount(3);
         m_count->setCallback([this](std::string const& typed) { this->typedCount(typed); });
@@ -892,8 +895,8 @@ protected:
         m_plus = stepButton("+", 1);
         m_minus->setID("loop-count-minus"_spr);
         m_plus->setID("loop-count-plus"_spr);
-        m_buttonMenu->addChildAtPosition(m_minus, Anchor::Center, {PICK_X - 52.f, COUNT_Y});
-        m_buttonMenu->addChildAtPosition(m_plus, Anchor::Center, {PICK_X + 52.f, COUNT_Y});
+        m_buttonMenu->addChildAtPosition(m_minus, Anchor::Center, {PICK_X - FIELD_WIDTH / 2 - 22.f, COUNT_Y});
+        m_buttonMenu->addChildAtPosition(m_plus, Anchor::Center, {PICK_X + FIELD_WIDTH / 2 + 22.f, COUNT_Y});
 
         this->checkbox(Msg::LoopEndless, "", "loop-endless", m_setup.endless, {NAME_X + 8.f, CHECK_Y}, [this](bool on) {
             m_setup.endless = on;

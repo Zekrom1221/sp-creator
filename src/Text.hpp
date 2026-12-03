@@ -218,12 +218,17 @@ namespace text {
     std::string date(std::time_t time);
     // Where SPs are: "12%, 40%, 81%", the first few and "..." for the rest; NaN: "?".
     std::string percents(std::vector<float> const& percents);
+    // `text` (UTF-8) with its first letter a capital, for a text that begins a line: Latin and Cyrillic letters.
+    std::string capitalized(std::string text);
 
     // Fonts for text that may be in Russian (or in a name the player typed).
     char const* font();       // instead of bigFont.fnt
     char const* titleFont();  // instead of goldFont.fnt
     char const* fontFor(std::string const& str, bool title = false);
     cocos2d::CCLabelBMFont* label(std::string const& str, bool title = false);
+    // A title in the mod's font (goldFont has no Cyrillic letters): green, as the game's gold yellow, without
+    // goldFont's outline, blends with the popups' brown.
+    constexpr cocos2d::ccColor3B TITLE_COLOR = {110, 235, 70};
 
     // Letters in a name. The text field counts bytes (a Cyrillic letter is two): fitName() counts letters.
     constexpr size_t MAX_NAME_CHARS = 48;
