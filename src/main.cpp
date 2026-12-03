@@ -334,10 +334,19 @@ void setNoticeText(Notification* n, std::string const& text) {
     n->setString(text);  // lays the notification out around it
 }
 
+// The last notice, for one that comes right after it to go under it (loopOffLater).
+struct Shown {
+    std::string text;
+    NotificationIcon icon = NotificationIcon::Info;
+    std::chrono::steady_clock::time_point at;
+};
+Shown g_shown;
+
 void notify(std::string const& text, NotificationIcon icon = NotificationIcon::Info) {
     log::info("Notice: {}", text);
     smoke::noticed(text);
     auto now = std::chrono::steady_clock::now();
+    g_shown = {text, icon, now};
     // On screen and not fading out yet: change it in place, its time starting over.
     if (g_notice && g_notice->isShowing() && g_noticeTimed && !g_noticeHidden && g_noticeHideAt - now > NOTICE_TIME / 5) {
         g_notice->setIcon(icon);
@@ -368,6 +377,16 @@ void notify(std::string const& text, NotificationIcon icon = NotificationIcon::I
 template <class... Args>
 void notify(NotificationIcon icon, Msg msg, Args&&... args) {
     notify(text::format(msg, std::forward<Args>(args)...), icon);
+}
+
+// Under the notice shown a moment ago, in the same notification (its icon, unless `icon`); alone otherwise.
+void notifyUnder(std::string const& text, std::optional<NotificationIcon> icon = std::nullopt) {
+    auto const& shown = g_shown;
+    if (std::chrono::steady_clock::now() - shown.at < std::chrono::milliseconds(300) && !shown.text.empty() &&
+        shown.text.find(text) == std::string::npos) {
+        return notify(shown.text + "\n" + text, icon.value_or(shown.icon));
+    }
+    notify(text, icon.value_or(NotificationIcon::Info));
 }
 
 // The notice on entering a level that has startposes of its own, at the same time as the mod's other notices
@@ -1619,11 +1638,12 @@ bool placeSP() {
     float x = nowX;
     float percent = pl->getCurrentPercent();
     auto later = std::find_if(r.times.begin(), r.times.end(), [&](double t) { return t > endClock - SAME_TIME; });
-    if (endClock < nowClock - SAME_TIME && later != r.times.end() && later != r.times.begin()) {
+    // At another rate than the game's own the handoff may come in the last step, past its frame: none later then.
+    if (endClock < nowClock - SAME_TIME && later != r.times.begin()) {
         size_t k = static_cast<size_t>(later - r.times.begin());
         end = r.firstStep + static_cast<int>(k);
         // The frame at the handoff, or at another rate the one before it.
-        size_t k0 = r.times[k] > endClock + SAME_TIME ? k - 1 : k;
+        size_t k0 = k < r.times.size() && r.times[k] <= endClock + SAME_TIME ? k : k - 1;
         // The frames the game had moved the player for on either side (see stale), by time; past the last one, toward
         // where the player is now.
         size_t a = k0;
@@ -1732,11 +1752,30 @@ void saveUnsaved(bool leaving = false) {
     else notify(error, Msg::SomeNotSavedBoth, told.size(), reason);
 }
 
+// Repeating a part of the level (core::LoopSetup): the SP list's repeat button or its key turns it on, and each time an
+// attempt from the part's start gets to its end, the next one starts there again, auto part and all, as after a death,
+// till it's been passed as many times as asked. Going anywhere else turns it off: another SP (the mod's switcher,
+// another mod's, the SP list), the part's start or end deleted, practice mode, leaving the level. Nothing of it is
+// kept past the level's entry.
+struct Loop {
+    core::LoopSetup setup;
+    bool set = false;        // set up in this entry: the key starts it again
+    bool on = false;
+    int passes = 0;          // since it was started
+    int streak = 0;          // passes in a row
+    bool fromStart = false;  // the attempt started at the part's start
+    bool passed = false;     // the attempt got to the part's end: the restart from the start comes next
+    bool offLater = false;   // turned off by going elsewhere: said in the next frame (loopOffLater)
+};
+Loop g_loop;
+
 // What leaving the level takes, while its objects still exist (checkpoints point into them): from onQuit, or when it
 // was left some other way (leftWithoutQuit).
 void leaveLevel() {
     saveUnsaved(true);
     storage::leave();
+    if (g_loop.on) log::info("Repeat a part: off (the level left): {} passes, {} in a row", g_loop.passes, g_loop.streak);
+    g_loop = Loop{};
     g_play = Playback{};
     g_rec = Recording{};
     g_session = Session{};
@@ -1791,6 +1830,149 @@ void restartPaused(PlayLayer* pl, Entry to) {
     syncGamePausePicker(pl);
     // The restart took the blanks out (SPCBlanksOut): back in for as long as the menu is open.
     storage::showBlanks(true);
+}
+
+bool loopToLevelEnd(core::LoopSetup const& l) {
+    return !l.to && l.toPercent >= 100.f;
+}
+
+void loopStop(char const* why) {
+    auto& l = g_loop;
+    if (!l.on) return;
+    log::info("Repeat a part: off ({}): {} passes, {} in a row", why, l.passes, l.streak);
+    l.on = l.fromStart = l.passed = false;
+}
+
+// Turned off by something that tells the player of itself (a switch to another SP, a deleted SP): said in the next
+// frame, under what that said if it's just been said.
+void loopOffLater() {
+    if (std::exchange(g_loop.offLater, true)) return;
+    Loader::get()->queueInMainThread([] {
+        if (std::exchange(g_loop.offLater, false)) notifyUnder(std::string(text::tr(Msg::LoopOff)));
+    });
+}
+
+// The SP `sp` is out of the level: a part that starts or ends at it is no more.
+void loopDropped(std::shared_ptr<StartPoint> const& sp) {
+    auto& l = g_loop;
+    if (!sp || (l.setup.from != sp && l.setup.to != sp)) return;
+    if (l.on) {
+        loopStop("its start or end deleted");
+        loopOffLater();
+    }
+    l.set = false;
+    l.setup = {};
+}
+
+// At a restart, where applyActiveSP has sent it: from the part's start it goes on, from anywhere else it's off. One
+// that doesn't follow a pass breaks the passes in a row (a death, a restart on the way).
+void loopRestart(PlayLayer* pl) {
+    auto& l = g_loop;
+    if (!l.on) return;
+    auto const& s = g_session;
+    bool atStart = s.active == l.setup.from && (s.active || !s.activeLevel);
+    if (!atStart || pl->m_isPracticeMode) {
+        loopStop("a restart elsewhere");
+        loopOffLater();
+        return;
+    }
+    if (!std::exchange(l.passed, false) && l.fromStart && l.streak > 0) {
+        log::info("Repeat a part: not passed this time, {} in a row before", l.streak);
+        l.streak = 0;
+    }
+    l.fromStart = true;
+}
+
+// The part passed once more. Passed as many times as asked: off, and the player plays on from there. Otherwise the
+// restart from its start, in the next frame (not in the middle of the game's step), no death meanwhile
+// (destroyPlayer); `restart` false: the attempt ends some other way (the level's completion). False when it's done.
+bool loopPass(PlayLayer* pl, bool restart) {
+    auto& l = g_loop;
+    l.passes++;
+    l.streak++;
+    int done = l.setup.inRow ? l.streak : l.passes;
+    log::info("Repeat a part: passed at x {:.1f}: {} passes, {} in a row", pl->m_player1->m_position.x, l.passes, l.streak);
+    if (!l.setup.endless && done >= l.setup.count) {
+        loopStop("passed as many times as asked");
+        notify(NotificationIcon::Success, l.setup.inRow ? Msg::LoopDoneInRow : Msg::LoopDone, done, l.setup.count);
+        return false;
+    }
+    if (l.setup.notices) {
+        if (l.setup.endless) notify(NotificationIcon::Info, l.setup.inRow ? Msg::LoopInRowSoFar : Msg::LoopPassedSoFar, done);
+        else notify(NotificationIcon::Info, l.setup.inRow ? Msg::LoopInRowOf : Msg::LoopPassedOf, done, l.setup.count);
+    }
+    l.passed = true;
+    if (!restart) return true;
+    int session = g_sessionCount;
+    Loader::get()->queueInMainThread([session] {
+        auto pl = PlayLayer::get();
+        if (!pl || g_sessionCount != session || g_session.layer != pl || !g_loop.on || !g_loop.passed) return;
+        // The level's end came first after all: it ends in levelComplete whatever restart comes (canUseKeys). Not
+        // with the part's end there in test mode: the game's end is left out then (loopAtLevelEnd), the flag is
+        // only what it set on the way, and with no restart the player would go on with no death (destroyPlayer).
+        bool endLeftOut = loopToLevelEnd(g_loop.setup) && pl->m_isTestMode;
+        if (pl->m_hasCompletedLevel || (pl->m_levelEndAnimationStarted && !endLeftOut)) return;
+        pl->m_levelEndAnimationStarted = false;
+        Entry to{g_loop.setup.from};
+        if (pl->m_isPaused) restartPaused(pl, to);
+        else restartFrom(pl, to);
+    });
+    return true;
+}
+
+// After each step of an attempt from the part's start, once the player plays it: at its end yet? At an SP: its x (where
+// it hands control over); at a percent: the game's own (getCurrentPercent, not the one this mod gives other mods). The
+// level's end: loopAtLevelEnd.
+void loopStep(PlayLayer* pl) {
+    auto& l = g_loop;
+    if (!l.on || !l.fromStart || l.passed || (g_play.sp && g_play.controlling) || pl->m_player1->m_isDead ||
+        pl->m_levelEndAnimationStarted || pl->m_hasCompletedLevel || loopToLevelEnd(l.setup)) {
+        return;
+    }
+    bool reached = false;
+    if (l.setup.to) reached = pl->m_player1->m_position.x >= l.setup.to->x;
+    else {
+        g_gameShowsPercent = true;
+        reached = pl->getCurrentPercent() >= l.setup.toPercent;
+        g_gameShowsPercent = false;
+    }
+    if (reached) loopPass(pl, true);
+}
+
+// The game ends a classic level (PlayLayer::playEndAnimationToPos): with the part's end there, a pass. The game's end
+// left out while the restart from the part's start comes: once started, it ends in levelComplete whatever restart
+// comes in between (canUseKeys). In an attempt from the level start itself (not test mode) it's a completion of the
+// level: the game's to save, it goes on. True: left out.
+bool loopAtLevelEnd(PlayLayer* pl) {
+    auto& l = g_loop;
+    if (!l.on || !l.fromStart || !loopToLevelEnd(l.setup)) return false;
+    if (l.passed) return pl->m_isTestMode;
+    if (!pl->m_isTestMode) {
+        loopPass(pl, false);
+        return false;
+    }
+    return loopPass(pl, true);
+}
+
+// The repeat key: the part set up in this entry on again from its start, or off.
+bool loopKey() {
+    auto pl = PlayLayer::get();
+    bool paused = canSwitchPaused(pl);
+    if (!paused && !canUseKeys(pl)) return false;
+    if (g_loop.on) {
+        core::stopLoop();
+        return true;
+    }
+    if (!g_loop.set) {
+        notify(NotificationIcon::Warning, Msg::LoopNotPicked);
+        return true;
+    }
+    if (!core::startLoop(g_loop.setup)) return true;
+    Entry to{g_loop.setup.from};
+    notify(goingTo(to));
+    if (paused) restartPaused(pl, to);
+    else restartFrom(pl, to);
+    return true;
 }
 
 // The SPs' objects named as the game shows a startpos (2.2091: in its picker on the pause menu, its list of
@@ -1880,6 +2062,7 @@ void dropSP(PlayLayer* pl, std::shared_ptr<StartPoint> sp) {
     auto& s = g_session;
     int i = indexOf(sp);
     if (i < 0) return;
+    loopDropped(sp);
     if (s.active == sp) {
         auto list = entries();
         auto at = std::find(list.begin(), list.end(), Entry{sp});
@@ -1983,6 +2166,8 @@ void notifyLoaded(storage::Loaded const& loaded, size_t count) {
         case Notice::SPsWithOtherMod: notify(warn, Msg::SPsWithOtherMod); break;
         case Notice::SPsWithoutOtherMod: notify(warn, Msg::SPsWithoutOtherMod); break;
     }
+    if (loaded.reservesDamaged > 0) notifyUnder(text::format(Msg::ReservesDamaged, loaded.reservesDamaged), warn);
+    if (loaded.sharedHidden > 0) notifyUnder(text::format(Msg::SharedHidden, loaded.sharedHidden), warn);
 }
 
 }
@@ -2128,6 +2313,78 @@ void setAutoPartSeconds(double seconds) {
     log::info("Auto part length: {:.2f} s, from the SP list", seconds);
 }
 
+float loopFromPercent(LoopSetup const& setup) {
+    return setup.from ? setup.from->percent : 0.f;
+}
+
+float loopToPercent(LoopSetup const& setup) {
+    return setup.to ? setup.to->percent : std::clamp(setup.toPercent, 0.f, 100.f);
+}
+
+LoopSetup loopSetup() {
+    if (g_loop.set) return g_loop.setup;
+    auto const& s = g_session;
+    LoopSetup out;
+    // A startpos of the level: from the level start.
+    out.from = s.active;
+    float fromX = s.active ? s.active->x : -std::numeric_limits<float>::infinity();
+    auto next = std::find_if(s.sps.begin(), s.sps.end(), [&](SP const& sp) { return sp->x > fromX; });
+    if (next != s.sps.end()) out.to = *next;
+    out.toPercent = out.to ? out.to->percent : 100.f;
+    return out;
+}
+
+LoopState loopState() {
+    return {g_loop.on, g_loop.passes, g_loop.streak};
+}
+
+LoopProblem loopProblem(LoopSetup const& setup) {
+    auto pl = PlayLayer::get();
+    if (pl && pl->m_isPracticeMode) return LoopProblem::Practice;
+    bool past = setup.to ? setup.to->x > (setup.from ? setup.from->x : -std::numeric_limits<float>::infinity())
+                         : setup.toPercent > loopFromPercent(setup);
+    if (!past) return LoopProblem::EndNotPast;
+    if (!setup.endless && setup.count <= 0) return LoopProblem::NoCount;
+    return LoopProblem::None;
+}
+
+bool startLoop(LoopSetup const& asked) {
+    // A copy: the key passes the one set up before (g_loop's own, reset below).
+    auto setup = asked;
+    auto warn = NotificationIcon::Warning;
+    switch (loopProblem(setup)) {
+        case LoopProblem::Practice: ::notify(warn, Msg::LoopNotInPractice); return false;
+        case LoopProblem::EndNotPast: ::notify(warn, Msg::LoopEndNotPast); return false;
+        case LoopProblem::NoCount: ::notify(warn, Msg::LoopNoCount); return false;
+        case LoopProblem::None: break;
+    }
+    // An SP deleted since it was set up (dropSP forgets the one set up in this entry).
+    if ((setup.from && indexOf(setup.from) < 0) || (setup.to && indexOf(setup.to) < 0)) {
+        log::warn("Repeat a part: its start or end is out of the level");
+        ::notify(warn, Msg::LoopNotPicked);
+        return false;
+    }
+    auto& l = g_loop;
+    if (l.on) loopStop("set up anew");
+    l = Loop{};
+    l.setup = setup;
+    l.setup.count = std::clamp(setup.count, 0, MAX_LOOP_COUNT);
+    if (setup.to) l.setup.toPercent = setup.to->percent;
+    l.set = l.on = true;
+    log::info("Repeat a part: on from {} to {} ({:.2f}% to {:.2f}%), {}{}{}", labelOf(setup.from),
+        setup.to ? labelOf(setup.to) : loopToLevelEnd(l.setup) ? std::string("the level end") : std::string("a percent"),
+        loopFromPercent(l.setup), loopToPercent(l.setup),
+        l.setup.endless ? std::string("endless") : fmt::format("{} passes", l.setup.count), l.setup.inRow ? ", in a row" : "",
+        l.setup.notices ? "" : ", no notices");
+    return true;
+}
+
+void stopLoop() {
+    if (!g_loop.on) return;
+    loopStop("turned off");
+    ::notify(std::string(text::tr(Msg::LoopOff)));
+}
+
 int session() {
     return PlayLayer::get() ? g_sessionCount : 0;
 }
@@ -2217,6 +2474,10 @@ $on_mod(Loaded) {
         if (!down || repeat || !PlayLayer::get() || !switcherOn()) return false;
         return switchSP(1);
     });
+    listenForKeybindSettingPresses("repeat-part", [](Keybind const&, bool down, bool repeat, double) {
+        if (!down || repeat || !PlayLayer::get()) return false;
+        return loopKey();
+    });
 }
 
 // High detail objects made in Low Detail Mode stay out of every section (storage::keepsHighDetail()): not added, not
@@ -2302,6 +2563,7 @@ class $modify(SPCBaseLayer, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         g_rec.step++;
         g_rec.clock += g_stepUnit;
+        if (pl->m_player1 && !pl->m_isPlatformer) loopStep(pl);
     }
 
     void handleButton(bool down, int button, bool isPlayer1) {
@@ -2547,6 +2809,7 @@ class $modify(SPCPlayLayer, PlayLayer) {
         g_sessionCount++;
         g_rec = Recording{};
         g_play = Playback{};
+        g_loop = Loop{};
         // Low Detail Mode with its high detail objects made too (storage::keepsHighDetail(), SPCLevelObjects).
         storage::wantsHighDetail(this, level);
         syncSectionHooks();
@@ -2626,6 +2889,7 @@ class $modify(SPCPlayLayer, PlayLayer) {
         g_play = Playback{};
         saveUnsaved();
         applyActiveSP(this);
+        loopRestart(this);
         PlayLayer::resetLevel();
         g_rec = Recording{};
         placeObjects();
@@ -2668,6 +2932,8 @@ class $modify(SPCPlayLayer, PlayLayer) {
         // Only the level's players: another mod's own (Eclipse's Show Trajectory runs a copy ahead of the player)
         // die the way the game has them die, the auto part or not.
         if (player != m_player1 && player != m_player2) return PlayLayer::destroyPlayer(player, object);
+        // The part repeated was passed: the restart from its start comes in the next frame, nothing in between counts.
+        if (g_loop.passed && object != m_anticheatSpike) return;
         // The anticheat spike is a fake death at the level start.
         if (object != m_anticheatSpike) {
             g_rec.hits++;
@@ -2692,5 +2958,25 @@ class $modify(SPCPlayLayer, PlayLayer) {
         if (smoke::keepsPlaying()) return;
         PlayLayer::pauseGame(unfocused);
         saveUnsaved();
+    }
+
+    // The end of a classic level reached (loopAtLevelEnd).
+    void playEndAnimationToPos(CCPoint position) {
+        if (loopAtLevelEnd(this)) {
+            // Left out: whether the game marks it started before calling this or in it, it hasn't (the restart from
+            // the part's start waits for none, loopPass).
+            m_levelEndAnimationStarted = false;
+            return;
+        }
+        PlayLayer::playEndAnimationToPos(position);
+    }
+
+    // Repeating a part is for normal mode.
+    void togglePracticeMode(bool practiceMode) {
+        if (practiceMode && g_loop.on) {
+            loopStop("practice mode");
+            notify(NotificationIcon::Info, Msg::LoopOffPractice);
+        }
+        PlayLayer::togglePracticeMode(practiceMode);
     }
 };

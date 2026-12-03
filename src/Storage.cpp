@@ -47,7 +47,8 @@ constexpr int MAX_ID = 1000000;
 // Places and speeds past any level (hours of it): numbers like that, or NaN, crash the game where the player is put
 // (its sections run out, GJBaseGameLayer::addToSection).
 constexpr float MAX_COORD = 1e7f;
-// The SP's checkpoint is taken on the step of the auto part's first frame: the player stands where that frame is.
+// The SP's checkpoint is taken on the step of the auto part's first frame: the player stands where that frame is (or
+// up to the first frame that moved, readBody).
 constexpr float MAX_SPAWN_OFF = 30.f;
 
 // The game's checkpoint string refers to a level object by its m_uniqueID, and deserializeCheckpoint finds it again
@@ -892,15 +893,24 @@ std::shared_ptr<StartPoint> readBody(ByteSpan body, int id, uint64_t versionStam
     if (!sp->cp) return nullptr;
     // A checkpoint string that reads but isn't the SP's (made up, or damaged in a way the seal can't see: it seals
     // what it's given) puts the player wherever it says: garbage has it standing still at x 0.
+    // The game moves the player's m_position once a frame, not each step: after a long frame (a lag spike, a low FPS)
+    // the auto part's first frames show the place of that frame's first step, behind the checkpoint's. The player
+    // stands between them and the first frame that moved. By x alone, as the auto part tells them (staleX in main.cpp):
+    // y may change in such frames still. Where x stands still for a while instead (rotated gameplay), the x it goes on
+    // at is a step further, not far.
     auto spawn = sp->cp->m_player1Checkpoint->m_position;
-    float off = std::abs(spawn.x - sp->frames.front().x);
+    float first = sp->frames.front().x;
+    size_t moved = 1;
+    while (moved < sp->frames.size() && sp->frames[moved].x == first) moved++;
+    float next = moved < sp->frames.size() ? sp->frames[moved].x : first;
+    float off = std::max({0.f, std::min(first, next) - spawn.x, spawn.x - std::max(first, next)});
 #ifdef SPC_SMOKE
-    log::info("Smoke test: SP {} checkpoint at x {:.3f}, auto part from x {:.3f}: off {:.3f}", sp->id, spawn.x,
-        sp->frames.front().x, off);
+    log::info("Smoke test: SP {} checkpoint at x {:.3f}, auto part from x {:.3f} (moved at frame {}, x {:.3f}): "
+        "off {:.3f}", sp->id, spawn.x, first, moved, next, off);
 #endif
     if (!inWorld(spawn.x) || !inWorld(spawn.y) || !(off <= MAX_SPAWN_OFF)) {
-        error = fmt::format("its checkpoint has the player at {},{}, its auto part starts at x {}", spawn.x, spawn.y,
-            sp->frames.front().x);
+        error = fmt::format("its checkpoint has the player at {},{}, its auto part starts at x {} (moves on at x {})",
+            spawn.x, spawn.y, first, next);
         kind = ReadError::Damaged;
         return nullptr;
     }
@@ -1585,7 +1595,7 @@ bool saveReserve(StartPoint& sp, disk::Fault* fault) {
         if (std::filesystem::remove(path, ec)) log::info("SP {}: its reserve file deleted", sp.id);
         if (ec) {
             log::error("Can't delete {}: {}", path, ec.message());
-            if (fault) *fault = ec == std::errc::permission_denied ? disk::Fault::NoAccess : disk::Fault::Other;
+            if (fault) *fault = disk::faultOf(ec);
             return false;
         }
         return true;
@@ -2415,6 +2425,8 @@ Loaded load(PlayLayer* pl) {
             reserves++;
             continue;
         }
+        // An SP's own, damaged: a length asked for goes with it, the player is told (notifyLoaded).
+        if (it != byId.end()) out.reservesDamaged++;
         std::filesystem::remove(path, ec2);
         log::info("{}: reserve file {} deleted, {} ({})", key, path.filename(), error, ec2 ? ec2.message() : "ok");
     }
@@ -2443,6 +2455,13 @@ Loaded load(PlayLayer* pl) {
         }
         else if (hasSPFiles(root / (plainKey + std::string(LOW_DETAIL_SUFFIX)))) out.notice = Notice::SPsWithLowDetail;
         else if (otherSetSPs(root, plainKey)) out.notice = Notice::SPsWithOtherMod;
+    }
+    // The level's own Low Detail Mode with "ldm-shared" on, yet its SPs placed in that mode apart are what it has
+    // (wantsHighDetail(), oldLowDetailSPsOf()): the shared ones aren't here, which the player is told of.
+    if (key != plainKey && !out.sps.empty() && pl->m_level && pl->m_level->m_lowDetailModeToggled &&
+        Mod::get()->getSettingValue<bool>("ldm-shared")) {
+        out.sharedHidden = static_cast<int>(spFilesOf(root / plainKey).size());
+        if (out.sharedHidden > 0) log::info("{}: {} SP files of the level for both modes not loaded", key, out.sharedHidden);
     }
     return out;
 }
@@ -2960,8 +2979,10 @@ ByteVector variantOf(ByteSpan file, std::string_view how) {
     }
     // Whole and sealed, of this level, but its checkpoint string (the game's own, read by deserializeCheckpoint) made
     // wrong: "cpgarbage" (every character one of 0-9 , | : ~ . -), "cphalf" (cut to half), "cpnines" (every number
-    // 999999999), "cpzero" (just "0"); or "nanframes": the auto part's frames with NaN for player 1's y and speed.
-    if (how.starts_with("cp") || how == "nanframes") {
+    // 999999999), "cpzero" (just "0"); or "nanframes": the auto part's frames with NaN for player 1's y and speed;
+    // "stalefront": its first 25 frames at one place 35 behind the first's, as after a long frame (readBody), the
+    // 26th as it was; "framesback": all of them 60 behind.
+    if (how.starts_with("cp") || how == "nanframes" || how == "stalefront" || how == "framesback") {
         ByteVector b(body.begin(), body.end());
         auto u32 = [&b](size_t at) {
             uint32_t v = 0;
@@ -3006,6 +3027,24 @@ ByteVector variantOf(ByteSpan file, std::string_view how) {
             for (uint32_t k = 0; k < frames; k++) {
                 std::memcpy(b.data() + framesAt + k * FRAME_BYTES + 4, &nanF, 4);
                 std::memcpy(b.data() + framesAt + k * FRAME_BYTES + 8, &nanD, 8);
+            }
+        }
+        else if (how == "stalefront") {
+            // The first frame, 35 back, in the next 24 as well: the whole of it, as the game shows it.
+            float x0 = 0.f;
+            std::memcpy(&x0, b.data() + framesAt, 4);
+            x0 -= 35.f;
+            std::memcpy(b.data() + framesAt, &x0, 4);
+            for (uint32_t k = 1; k < std::min<uint32_t>(frames, 25); k++) {
+                std::memcpy(b.data() + framesAt + k * FRAME_BYTES, b.data() + framesAt, FRAME_BYTES);
+            }
+        }
+        else if (how == "framesback") {
+            for (uint32_t k = 0; k < frames; k++) {
+                float x = 0.f;
+                std::memcpy(&x, b.data() + framesAt + k * FRAME_BYTES, 4);
+                x -= 60.f;
+                std::memcpy(b.data() + framesAt + k * FRAME_BYTES, &x, 4);
             }
         }
         else {

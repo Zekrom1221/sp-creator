@@ -53,6 +53,11 @@ namespace storage {
         // The set aside SPs were made in GD 2.2081: those moved over were converted (kept as they were apart, by
         // the storage folder), the others too can't be in Versions.
         bool from2081 = false;
+        // SPs whose reserve file was damaged (not a reserve, or of another run): deleted, the SP plays as it did.
+        int reservesDamaged = 0;
+        // In Low Detail Mode with "ldm-shared" on, its SPs placed apart (the setting off then) take the place of the
+        // shared ones: as many SP files as these are.
+        int sharedHidden = 0;
     };
 
 #ifdef SPC_SMOKE

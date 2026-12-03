@@ -172,6 +172,36 @@ namespace text {
         UpdateSkip,
         UpdateSkipNote,
         SPNotDeleted,     // {SP label} {why}
+        // Repeating a part of the level (the SP list's repeat button, its key).
+        LoopTitle,
+        LoopFrom,
+        LoopTo,
+        LoopCount,
+        LoopEndless,
+        LoopInRow,
+        LoopInRowNote,
+        LoopNotices,
+        LoopStart,
+        LoopStop,
+        LoopToOwn,
+        LoopToLevelEnd,
+        LoopEndNotPast,
+        LoopNoCount,
+        LoopOnNow,        // {count so far}
+        LoopPassedOf,     // {passes} {of}
+        LoopInRowOf,      // {passes} {of}
+        LoopPassedSoFar,  // {passes}
+        LoopInRowSoFar,   // {passes}
+        LoopDone,         // {passes} {of}
+        LoopDoneInRow,    // {passes} {of}
+        LoopOff,
+        LoopOffPractice,
+        LoopNotInPractice,
+        LoopNotPicked,
+        LoopPart,         // {from percent} {to percent}
+        // On entering a level (main.cpp, notifyLoaded), under the notice of what's loaded.
+        ReservesDamaged,  // {count}
+        SharedHidden,     // {count}
         Count,
     };
 

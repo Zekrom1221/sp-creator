@@ -13,9 +13,19 @@ best or a completion.
 - <cy>,</c> and <cy>.</c>: previous / next SP (or the level start)
 - <cy>Delete</c>: delete the SP you start from
 - The <cg>SP</c> button in the pause menu lists your SPs: play, rename, delete one or several, set each SP's own
-  auto part length. Its clock button sets the auto part length for the SPs you place from then on.
+  auto part length. Its clock button sets the auto part length for the SPs you place from then on, and its
+  repeat button sets up a part to repeat.
 
 The game's own keys <cy>Start Pos: Previous</c> and <cy>Start Pos: Next</c> go through your SPs too.
+
+## Repeat a part
+
+The repeat button in the SP list sets up a part of the level to play over and over: from the level start or an SP
+to a later SP, the level end, or a percent you type. Reach its end, and you start from its start again right away.
+Set how many passes (or <cy>Endless</c>), <cy>In a row</c> (a death sets the count back to 0) and
+<cy>Pass count</c> notices. On the last pass the repeat turns off, and you play on. It turns off when you switch
+SPs, leave the level or turn on practice mode. The <cy>Repeat a part</c> key (none by default) turns the last part
+you set up on or off.
 
 ## Settings
 
@@ -37,10 +47,9 @@ The game's own keys <cy>Start Pos: Previous</c> and <cy>Start Pos: Next</c> go t
 ## Your SPs
 
 Each SP plays its own auto part length: in the SP list, its row has a slider and <cy>-</c> / <cy>+</c> by 0.1 s.
-It can always be made shorter, and longer up to the SP's reserve: with <cy>Auto part reserve</c> on (the
-default), each new SP keeps more of your run before it, 1 s (or the auto part length plus 0.3 s, if that's more).
-SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter, and back up to
-their own length.
+It can always be made shorter, and longer up to 1 s (or the auto part length plus 0.3 s, if that's more): with
+<cy>Auto part reserve</c> on (the default), each new SP keeps that much of your run before it. SPs with a reserve
+take about twice the disk space. SPs placed before v1.1.0 can be made shorter, and back up to their own length.
 
 ## Coming from v0.9.0
 

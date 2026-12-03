@@ -48,8 +48,24 @@ as they were stay in the `levels-2.2081` folder next to the mod's `levels` folde
 The game's own keys *Start Pos: Previous* and *Start Pos: Next* (in its keybinds, no keys by default) go through
 your SPs too.
 
-The **SP** button in the pause menu lists your SPs: play from one, rename, delete one or several at once, set its
-auto part length of each SP. The clock button there sets the auto part length for the SPs you place from then on.
+The **SP** button in the pause menu lists your SPs: play from one, rename, delete one or several at once, set each
+SP's own auto part length. The clock button there sets the auto part length for the SPs you place from then on,
+and the repeat button sets up a part to repeat.
+
+## Repeat a part
+
+The repeat button in the SP list (next to the clock) sets up a part of the level to play over and over:
+
+- **From**: the level start or one of your SPs. **To**: a later SP, the level end, or a percent you type, to a
+  tenth.
+- **Passes**: how many times to pass it, or **Endless**. With **In a row**, a death sets the count back to 0.
+- **Pass count**: a notice after each pass, *Passed 3/5*.
+
+Reach the end, and you start from the part's start again right away (a new attempt, as after a death). On the last
+pass the repeat turns off, and you play on. A death is a normal restart. The repeat turns off when you switch to
+another SP, delete the SP the part starts or ends at, leave the level, or turn on practice mode: it works in normal
+mode only. While it's on, the SP list shows its part next to the button, *20.0–30.0%*. The *Repeat a part* key in
+the mod's settings (none by default) turns on or off the last part you set up since you entered the level.
 
 ## Settings
 
@@ -78,15 +94,16 @@ as any visit to a site. With *Check for updates* off in the settings, nothing is
 - SPs are saved between sessions, for each level. They only fit the level version and game version they were
   made with.
 - **Auto part length.** Each SP plays its own: in the SP list, its row has a slider and − / + by 0.1 s, and its next
-  start plays the new length. It can always be made shorter, and longer up to the SP's reserve: with *Auto part
-  reserve* on (the default), each new SP keeps more of your run before it, 1 s (or the auto part length plus 0.3 s,
-  if that's more). SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter,
+  start plays the new length. It can always be made shorter, and longer up to 1 s (or the auto part length plus
+  0.3 s, if that's more): with *Auto part reserve* on (the default), each new SP keeps that much of your run before
+  it. SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter,
   and back up to their own length. If the auto part doesn't go there the way your run did, the length stays as it
   was, and a notice says so.
 - **Low Detail Mode.** With *Same SPs in Low Detail Mode* on (the default), your SPs are the same with that mode
   and without it: the level's high detail objects are created too, but not drawn and not collided with. It costs
   part of the FPS that mode gains. With the setting off, SPs placed with Low Detail Mode are kept separately from
-  the others. A level that already has SPs kept separately for Low Detail Mode keeps them so.
+  the others. A level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs
+  too, a notice says they're hidden until you delete those.
 - **Sharing.** In the SP list, **Export** saves the SPs you pick to a `.spcreator` file. **Import** opens such a
   file: **Add** adds its SPs to yours, and **Replace all** puts them in place of yours (**Save and replace** keeps
   yours as a version, **Delete and replace** deletes them). Import files only from people you trust. A

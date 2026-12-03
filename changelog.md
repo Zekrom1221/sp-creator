@@ -4,17 +4,22 @@
 
 ### New
 
+- **Repeat a part.** The repeat button in the SP list sets up a part of the level to play over and over: from
+  the level start or an SP to a later SP, the level end, or a percent you type. Reach its end, and you start from
+  its start again right away. Set how many passes (or *Endless*), *In a row* (a death sets the count back to 0),
+  and *Pass count* notices. On the last pass the repeat turns off, and you play on. The *Repeat a part* key (none
+  by default) turns the last part you set up on or off.
 - **Each SP has its own auto part length.** In the SP list, each SP's row has a slider and − / + by 0.1 s; the
-  SP's next start plays the new length. It can always be made shorter, and longer up to the SP's reserve: with
-  *Auto part reserve* on (the default), each new SP keeps more of your run before it, 1 s (or the auto part
-  length plus 0.3 s, if that's more). SPs with a reserve take about twice the disk space. SPs placed before
-  v1.1.0 can be made shorter, and back up to their own length.
+  SP's next start plays the new length. It can always be made shorter, and longer up to 1 s (or the auto part
+  length plus 0.3 s, if that's more): with *Auto part reserve* on (the default), each new SP keeps that much of
+  your run before it. SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made
+  shorter, and back up to their own length.
 - **The auto part is exactly as long as set**, and the notices on placing or switching SPs show its length:
   *SP 3/21 (8.2%) 0.6 s*.
 - **Same SPs in Low Detail Mode** (on by default): with that mode on, the level's high detail objects are
   created too, but not drawn and not collided with, so your SPs are the same with Low Detail Mode and without it.
   It costs part of the FPS that mode gains. A level that already has SPs kept separately for Low Detail Mode keeps
-  them so.
+  them so; if it has shared SPs too, a notice says they're hidden until you delete those.
 - **Mods that change a level's objects** (Eclipse's Layout Mode) no longer turn SPs off: SPs placed with such a
   mod are kept separately from those placed without it. If the level's SPs were placed without it, a notice tells
   you to turn it off.
@@ -35,6 +40,8 @@
   your screen: with a static camera, it no longer slides there during the auto part.
 - Deleting an SP whose file another program holds: the SP stays, and the notice says why. Before, it said
   *Deleted*, and the SP was back the next time you entered the level.
+- An SP placed during a lag spike or at a low FPS is no longer taken for a damaged one: the next time you entered
+  the level, it didn't load (*SPs that couldn't be loaded: 1*), and it was set aside.
 - After a restart, the startpos icons of SPs in view no longer flash on the screen for a moment.
 
 ## v1.0.0

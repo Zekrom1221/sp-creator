@@ -59,6 +59,38 @@ namespace core {
     // Asks for a length (within MIN_LENGTH and the most): the SP's next start takes it on, all of its reserve at once.
     void setLength(SP const& sp, int tenths);
 
+    // Repeating a part of the level (the SP list's repeat button, its key): each time the player gets to its end, a
+    // restart from its start, till it's been passed `count` times (in a row) or turned off. Normal mode only.
+    struct LoopSetup {
+        SP from;                // the part's start; null: the level start
+        SP to;                  // its end at an SP, or (null)
+        float toPercent = 100;  // at a percent of the level, as the game counts it; 100: the level's end
+        int count = 0;          // passes to make; 0 (and not endless): none, it can't start
+        bool endless = false;   // till it's turned off
+        bool inRow = false;     // a death or a restart on the way sets the count back to 0
+        bool notices = true;    // a notice with the count on each pass
+    };
+    constexpr int MAX_LOOP_COUNT = 999;
+    // Where the part starts and ends, in percents (its start's: the level start 0).
+    float loopFromPercent(LoopSetup const& setup);
+    float loopToPercent(LoopSetup const& setup);
+    // What to set up the part with: the last one set up in this entry of the level, or from the SP restarts go to
+    // (the level start from a startpos of the level) to the next SP (the level's end past the last).
+    LoopSetup loopSetup();
+    struct LoopState {
+        bool on = false;
+        int passes = 0;  // since it was started
+        int streak = 0;  // in a row
+    };
+    LoopState loopState();
+    // Why a part can't start.
+    enum class LoopProblem { None, EndNotPast, NoCount, Practice };
+    LoopProblem loopProblem(LoopSetup const& setup);
+    // Sets the part up and turns repeating on (loopProblem() None): the restart from its start is the caller's
+    // (the pause menu's restart). Otherwise says why not, and returns false.
+    bool startLoop(LoopSetup const& setup);
+    void stopLoop();
+
     // Changes with every level entered; 0 out of levels. Tells whether a file dialog came back to the
     // level it was opened in.
     int session();

@@ -23,7 +23,7 @@
             "spcFont": {
                 "path": "resources/fonts/Ubuntu-Bold.ttf",
                 "size": 90,
-                "charset": "32-126,171,187,1025,1040-1103,1105,8212,8226"
+                "charset": "32-126,171,187,1025,1040-1103,1105,8211,8212,8226,8734"
             }
         },
         "sprites": ["resources/sprites/*.png"]
@@ -100,6 +100,13 @@
             "description": "Delete the SP you start from and restart from the previous one (or the level start)",
             "category": "gameplay"
         },
+        "repeat-part": {
+            "type": "keybind",
+            "default": [],
+            "name": "Repeat a part",
+            "description": "Turn repeating a part of the level on or off: the last part you set up with the repeat button in the SP list since you entered the level",
+            "category": "gameplay"
+        },
         "auto-part-length": {
             "type": "float",
             "default": 0.6,
@@ -116,7 +123,7 @@
             "type": "bool",
             "default": true,
             "name": "Auto part reserve",
-            "description": "On: each new SP keeps a reserve, more of your run before it: 1 second, or <cy>Auto part length</c> and 0.3 s if that's more. In the SP list its auto part can then be made longer, up to that. SPs with a reserve take about twice the space. Off: new SPs keep none, and their auto part can only be made shorter."
+            "description": "On: each new SP keeps 1 second of your run before it (or <cy>Auto part length</c> plus 0.3 s, if that's more), and in the SP list its auto part can be made longer, up to that. SPs with a reserve take about twice the space. Off: new SPs keep no reserve, and their auto part can only be made shorter."
         },
         "block-input": {
             "type": "bool",

@@ -1065,9 +1065,11 @@ void pressButton(std::string_view id) {
     auto node = CCScene::get()->getChildByIDRecursive(id);
     auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(node);
     auto button = typeinfo_cast<Button*>(node);
-    log::info("Smoke test: pressing {}: {}", id, item || button ? "found" : "not there");
+    auto toggler = typeinfo_cast<CCMenuItemToggler*>(node);
+    log::info("Smoke test: pressing {}: {}", id, item || button || toggler ? "found" : "not there");
     if (item) item->activate();
     if (button) button->activate();
+    if (toggler) toggler->activate();
 }
 
 // A tap where a player's finger goes, through the game's touch dispatcher: it gets to the button only if the
@@ -3024,6 +3026,82 @@ void nextAction() {
     if (op == "die_next") {
         t.dying = true;
         return next();
+    }
+    // Repeating a part, as the popup's Start sets it up: "loop:<from>:<to>:<count>[:<flags>]", from -1 the level start
+    // or an SP's index, to "s<index>" an SP or a percent, flags e endless, r in a row, q no notices; and the restart from
+    // its start (paused: behind the menu). "loop:default" what the popup starts with.
+    if (op == "loop") {
+        auto setup = core::loopSetup();
+        if (rest != "default") {
+            setup = {};
+            int from = arg(0, -1);
+            if (from >= 0 && static_cast<size_t>(from) < sps.size()) setup.from = sps[from];
+            std::string to = args.size() > 1 ? args[1] : "100";
+            if (to.starts_with("s")) {
+                size_t i = static_cast<size_t>(utils::numFromString<int>(to.substr(1)).unwrapOr(0));
+                if (i < sps.size()) setup.to = sps[i];
+            }
+            else setup.toPercent = utils::numFromString<float>(to).unwrapOr(100.f);
+            setup.count = arg(2, 0);
+            std::string flags = args.size() > 3 ? args[3] : "";
+            setup.endless = flags.find('e') != std::string::npos;
+            setup.inRow = flags.find('r') != std::string::npos;
+            setup.notices = flags.find('q') == std::string::npos;
+        }
+        if (core::startLoop(setup)) {
+            Entry to{setup.from};
+            if (pl->m_isPaused) restartPaused(pl, to);
+            else restartFrom(pl, to);
+        }
+        t.phaseStartX = pl->m_player1->m_position.x;
+        return afterFrames(2, nextAction);
+    }
+    if (op == "loop_key") {
+        log::info("Smoke test: the repeat key {}", loopKey() ? "taken" : "not taken");
+        return afterFrames(2, nextAction);
+    }
+    if (op == "loop_state") {
+        auto const& l = g_loop;
+        log::info("Smoke test: LOOP {}: on {}, set {}, passes {}, in a row {}, from start {}, passed {}; from {} to {} "
+            "({:.2f}% to {:.2f}%), count {}, endless {}, in a row {}, notices {}; player at x {:.1f}, dead {}, paused {}, "
+            "practice {}, active {}", rest, l.on, l.set, l.passes, l.streak, l.fromStart, l.passed, labelOf(l.setup.from),
+            l.setup.to ? labelOf(l.setup.to) : std::string("a percent"), core::loopFromPercent(l.setup), core::loopToPercent(l.setup),
+            l.setup.count, l.setup.endless, l.setup.inRow, l.setup.notices, pl->m_player1->m_position.x,
+            pl->m_player1->m_isDead, pl->m_isPaused, pl->m_isPracticeMode, activeLabel());
+        return next();
+    }
+    // What the repeat popup and the SP list show of it: labels, fields, whether buttons can be pressed.
+    if (op == "loop_ui") {
+        std::vector<std::string> parts;
+        for (auto id : {"loop-from", "loop-to-percent", "loop-to-note", "loop-count", "loop-endless-sign", "loop-hint",
+                 "loop-start", "loop-stop", "loop-count-minus", "loop-endless", "loop-in-row", "loop-notices",
+                 "loop-part-label", "loop-button"}) {
+            auto node = CCScene::get()->getChildByIDRecursive(fmt::format("{}/{}", Mod::get()->getID(), id));
+            std::string what = "none";
+            if (auto label = typeinfo_cast<CCLabelBMFont*>(node)) {
+                what = fmt::format("\"{}\" {:.2f}{}", label->getString(), label->getScale(), label->isVisible() ? "" : " hidden");
+            }
+            else if (auto input = typeinfo_cast<TextInput*>(node)) {
+                what = fmt::format("[{}]{}", input->getString(), input->isVisible() ? "" : " hidden");
+            }
+            else if (auto toggler = typeinfo_cast<CCMenuItemToggler*>(node)) what = toggler->isToggled() ? "ticked" : "unticked";
+            else if (auto item = typeinfo_cast<CCMenuItem*>(node)) what = item->isEnabled() ? "enabled" : "disabled";
+            parts.push_back(fmt::format("{} {}", id, what));
+        }
+        log::info("Smoke test: LOOP UI {}: {}", rest, fmt::join(parts, ", "));
+        return next();
+    }
+    // "input:<id>:<text>": text typed into a text field of the mod's, by its ID without the prefix (its callback too).
+    if (op == "input") {
+        auto id = fmt::format("{}/{}", Mod::get()->getID(), args.empty() ? "" : args[0]);
+        auto typed = args.size() > 1 ? rest.substr(args[0].size() + 1) : std::string();
+        auto input = typeinfo_cast<TextInput*>(CCScene::get()->getChildByIDRecursive(id));
+        if (!input) log::error("Smoke test: no text field {}", id);
+        else {
+            input->setString(typed, true);
+            log::info("Smoke test: typed \"{}\" into {}, it holds \"{}\"", typed, id, std::string(input->getString()));
+        }
+        return afterFrames(5, nextAction);
     }
     // The auto part's length setting as Geode read it from mod.json: its arrows' and slider's steps.
     // Each SP's percent: as placed (the game's then, what other mods get at a restart), by the level's time at its x

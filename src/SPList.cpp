@@ -798,6 +798,357 @@ public:
     }
 };
 
+// A button that can't be pressed now looks it.
+void setActive(CCMenuItemSpriteExtra* btn, bool active) {
+    btn->setEnabled(active);
+    if (auto spr = typeinfo_cast<CCSprite*>(btn->getNormalImage())) {
+        spr->setCascadeColorEnabled(true);
+        spr->setColor(active ? ccColor3B{255, 255, 255} : ccColor3B{110, 110, 110});
+    }
+}
+
+// Repeating a part of the level (core::LoopSetup), from the SP list: where it starts and ends, how many passes, how
+// they count. Start turns it on and restarts from the part's start, as Play in the list does; Turn off turns it off.
+class LoopPopup : public Popup {
+protected:
+    static constexpr float WIDTH = 360.f, HEIGHT = 290.f;
+    static constexpr float NAME_X = -WIDTH / 2 + 22.f;  // the rows' names
+    static constexpr float PICK_X = 30.f;               // the middle of what's picked in a row
+    static constexpr float ARROW_AT = 92.f;             // its arrows, from there
+    static constexpr float SECOND_X = 20.f;             // the second column of checkboxes
+    static constexpr float FROM_Y = 88.f, TO_Y = 54.f, TO_NOTE_Y = 36.f, COUNT_Y = 10.f;
+    static constexpr float CHECK_Y = -22.f, IN_ROW_Y = -50.f, HINT_Y = -80.f;
+    static constexpr ccColor3B ON_COLOR = {130, 255, 130};
+
+    PauseLayer* m_pause = nullptr;
+    geode::Function<void()> m_started;  // before the restart from the part's start: the SP list goes
+    geode::Function<void()> m_changed;  // turned off
+    core::LoopSetup m_setup;
+    CCLabelBMFont* m_from = nullptr;
+    TextInput* m_percent = nullptr;
+    CCLabelBMFont* m_toNote = nullptr;
+    TextInput* m_count = nullptr;
+    CCLabelBMFont* m_endlessSign = nullptr;
+    CCMenuItemSpriteExtra* m_minus = nullptr;
+    CCMenuItemSpriteExtra* m_plus = nullptr;
+    CCLabelBMFont* m_hint = nullptr;
+    CCMenuItemSpriteExtra* m_start = nullptr;
+    CCMenuItemSpriteExtra* m_stop = nullptr;
+
+    bool init(PauseLayer* pause, geode::Function<void()> started, geode::Function<void()> changed) {
+        if (!Popup::init(WIDTH, HEIGHT)) return false;
+        m_pause = pause;
+        m_started = std::move(started);
+        m_changed = std::move(changed);
+        m_setup = core::loopSetup();
+        setGoldTitle(this, str(Msg::LoopTitle));
+
+        for (auto [msg, y] : {std::pair{Msg::LoopFrom, FROM_Y}, std::pair{Msg::LoopTo, TO_Y}, std::pair{Msg::LoopCount, COUNT_Y}}) {
+            auto name = text::label(str(msg) + ":");
+            name->setScale(0.55f);
+            name->setAnchorPoint({0.f, 0.5f});
+            m_mainLayer->addChildAtPosition(name, Anchor::Center, {NAME_X, y});
+        }
+
+        // From: the level start or an SP.
+        m_from = text::label("");
+        m_from->setID("loop-from"_spr);
+        m_mainLayer->addChildAtPosition(m_from, Anchor::Center, {PICK_X, FROM_Y});
+        this->arrows(FROM_Y, "loop-from", [this](int dir) { this->stepFrom(dir); });
+
+        // To: a percent, typed or one of the SPs' past the start (the arrows), 100: the level's end.
+        m_percent = TextInput::create(70.f, "0");
+        m_percent->setFilter("0123456789.");
+        m_percent->setMaxCharCount(5);
+        m_percent->setCallback([this](std::string const& typed) { this->typedPercent(typed); });
+        m_percent->setID("loop-to-percent"_spr);
+        m_mainLayer->addChildAtPosition(m_percent, Anchor::Center, {PICK_X - 8.f, TO_Y});
+        auto sign = CCLabelBMFont::create("%", "bigFont.fnt");
+        sign->setScale(0.55f);
+        m_mainLayer->addChildAtPosition(sign, Anchor::Center, {PICK_X + 40.f, TO_Y});
+        this->arrows(TO_Y, "loop-to", [this](int dir) { this->stepTo(dir); });
+        m_toNote = text::label("");
+        m_toNote->setColor(NOTE_COLOR);
+        m_toNote->setID("loop-to-note"_spr);
+        m_mainLayer->addChildAtPosition(m_toNote, Anchor::Center, {PICK_X, TO_NOTE_Y});
+
+        // Passes: typed, or -/+; endless: "∞" in their place.
+        m_count = TextInput::create(60.f, "0");
+        m_count->setCommonFilter(CommonFilter::Uint);
+        m_count->setMaxCharCount(3);
+        m_count->setCallback([this](std::string const& typed) { this->typedCount(typed); });
+        m_count->setID("loop-count"_spr);
+        m_mainLayer->addChildAtPosition(m_count, Anchor::Center, {PICK_X, COUNT_Y});
+        m_endlessSign = text::label("∞");
+        m_endlessSign->setScale(0.7f);
+        m_endlessSign->setID("loop-endless-sign"_spr);
+        m_mainLayer->addChildAtPosition(m_endlessSign, Anchor::Center, {PICK_X, COUNT_Y});
+        auto stepButton = [this](char const* sign, int dir) {
+            auto spr = signSprite(sign);
+            spr->setScale(0.6f);
+            return CCMenuItemExt::createSpriteExtra(spr, [this, dir](auto) { this->setCount(m_setup.count + dir); });
+        };
+        m_minus = stepButton("-", -1);
+        m_plus = stepButton("+", 1);
+        m_minus->setID("loop-count-minus"_spr);
+        m_plus->setID("loop-count-plus"_spr);
+        m_buttonMenu->addChildAtPosition(m_minus, Anchor::Center, {PICK_X - 52.f, COUNT_Y});
+        m_buttonMenu->addChildAtPosition(m_plus, Anchor::Center, {PICK_X + 52.f, COUNT_Y});
+
+        this->checkbox(Msg::LoopEndless, "", "loop-endless", m_setup.endless, {NAME_X + 8.f, CHECK_Y}, [this](bool on) {
+            m_setup.endless = on;
+        });
+        this->checkbox(Msg::LoopNotices, "", "loop-notices", m_setup.notices, {SECOND_X, CHECK_Y}, [this](bool on) {
+            m_setup.notices = on;
+        });
+        this->checkbox(Msg::LoopInRow, str(Msg::LoopInRowNote), "loop-in-row", m_setup.inRow, {NAME_X + 8.f, IN_ROW_Y},
+            [this](bool on) { m_setup.inRow = on; });
+
+        m_hint = text::label("");
+        m_hint->setID("loop-hint"_spr);
+        m_mainLayer->addChildAtPosition(m_hint, Anchor::Center, {0.f, HINT_Y});
+
+        m_start = textButton(str(Msg::LoopStart), [this](auto) { this->onStart(); }, 0.8f);
+        m_stop = textButton(str(Msg::LoopStop), [this](auto) { this->onStop(); }, 0.8f, "GJ_button_06.png");
+        m_start->setID("loop-start"_spr);
+        m_stop->setID("loop-stop"_spr);
+        m_buttonMenu->addChildAtPosition(m_start, Anchor::Bottom, {-70.f, 26.f});
+        m_buttonMenu->addChildAtPosition(m_stop, Anchor::Bottom, {70.f, 26.f});
+
+        this->showPercent();
+        m_count->setString(std::to_string(m_setup.count));
+        this->update();
+        return true;
+    }
+
+    void arrows(float y, char const* id, geode::Function<void(int)> step) {
+        auto shared = std::make_shared<geode::Function<void(int)>>(std::move(step));
+        for (int dir : {-1, 1}) {
+            auto spr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+            spr->setScale(0.45f);
+            spr->setFlipX(dir > 0);
+            auto btn = CCMenuItemExt::createSpriteExtra(spr, [shared, dir](auto) { (*shared)(dir); });
+            btn->setID(fmt::format("{}/{}-{}", Mod::get()->getID(), id, dir < 0 ? "back" : "on"));
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {PICK_X + dir * ARROW_AT, y});
+        }
+    }
+
+    // A checkbox with its caption, and a note after it.
+    void checkbox(Msg caption, std::string const& note, char const* id, bool on, CCPoint at, geode::Function<void(bool)> set) {
+        auto toggler = CCMenuItemExt::createTogglerWithStandardSprites(0.6f,
+            [this, set = std::move(set)](CCMenuItemToggler* t) mutable {
+                // Before it switches.
+                set(!t->isToggled());
+                this->update();
+            });
+        toggler->toggle(on);
+        toggler->setID(fmt::format("{}/{}", Mod::get()->getID(), id));
+        m_buttonMenu->addChildAtPosition(toggler, Anchor::Center, at);
+        auto label = text::label(str(caption));
+        label->setScale(0.45f);
+        label->setAnchorPoint({0.f, 0.5f});
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, {at.x + 16.f, at.y});
+        if (note.empty()) return;
+        auto noted = text::label(note);
+        noted->setScale(0.35f);
+        noted->setAnchorPoint({0.f, 0.5f});
+        noted->setColor(NOTE_COLOR);
+        m_mainLayer->addChildAtPosition(noted, Anchor::Center, {at.x + 16.f + label->getScaledContentWidth() + 8.f, at.y});
+    }
+
+    static float xOf(core::SP const& sp) {
+        return sp ? sp->x : -std::numeric_limits<float>::infinity();
+    }
+
+    // "SP 3 (20.0%)" or "3. Name (20.0%)"; "SP 3" or "3. Name".
+    static std::string spCaption(core::SP const& sp, bool percent) {
+        auto const& sps = core::sps();
+        auto it = std::find(sps.begin(), sps.end(), sp);
+        size_t number = it == sps.end() ? 0 : static_cast<size_t>(it - sps.begin()) + 1;
+        if (percent) return caption(sp->name, number, sp->percent);
+        return sp->name.empty() ? fmt::format("SP {}", number) : fmt::format("{}. {}", number, sp->name);
+    }
+
+    bool endPast() const {
+        return m_setup.to ? m_setup.to->x > xOf(m_setup.from) : m_setup.toPercent > core::loopFromPercent(m_setup);
+    }
+
+    // The level start, then the SPs: round from either end.
+    void stepFrom(int dir) {
+        std::vector<core::SP> choices{nullptr};
+        for (auto const& sp : core::sps()) choices.push_back(sp);
+        int n = static_cast<int>(choices.size());
+        auto at = std::find(choices.begin(), choices.end(), m_setup.from);
+        int i = at == choices.end() ? 0 : static_cast<int>(at - choices.begin());
+        m_setup.from = choices[(i + dir + n) % n];
+        // The end isn't past the new start: the next SP's (or the level's end).
+        if (!endPast()) this->setTo(this->stops().front());
+        this->update();
+    }
+
+    struct Stop {
+        core::SP sp;
+        float percent = 100.f;
+    };
+
+    // Where the arrows take the end: the SPs past the start, the level's end.
+    std::vector<Stop> stops() const {
+        std::vector<Stop> out;
+        float from = xOf(m_setup.from);
+        for (auto const& sp : core::sps()) {
+            if (sp->x > from) out.push_back({sp, sp->percent});
+        }
+        out.push_back({});
+        return out;
+    }
+
+    // To the next stop that way, round from either end; from a percent typed, the nearest one that way.
+    void stepTo(int dir) {
+        auto list = this->stops();
+        int n = static_cast<int>(list.size());
+        int i = -1;
+        for (int k = 0; k < n; k++) {
+            bool here = m_setup.to ? list[k].sp == m_setup.to : !list[k].sp && m_setup.toPercent >= 100.f;
+            if (here) i = (k + dir + n) % n;
+        }
+        if (i < 0) {
+            float p = m_setup.toPercent;
+            if (dir > 0) {
+                i = 0;
+                for (int k = 0; k < n; k++) {
+                    if (list[k].percent > p) {
+                        i = k;
+                        break;
+                    }
+                }
+            }
+            else {
+                i = n - 1;
+                for (int k = n - 1; k >= 0; k--) {
+                    if (list[k].percent < p) {
+                        i = k;
+                        break;
+                    }
+                }
+            }
+        }
+        this->setTo(list[i]);
+        this->update();
+    }
+
+    void setTo(Stop const& stop) {
+        m_setup.to = stop.sp;
+        m_setup.toPercent = stop.percent;
+        this->showPercent();
+    }
+
+    void showPercent() {
+        m_percent->setString(fmt::format("{:.1f}", core::loopToPercent(m_setup)));
+    }
+
+    // Its own percent, to a tenth (not one of the stops even if it's the same).
+    void typedPercent(std::string const& typed) {
+        // One dot and one digit after it, at most 100: the field shows what is used.
+        std::string clean;
+        size_t dot = std::string::npos;
+        for (char c : typed) {
+            if (c == '.') {
+                if (dot != std::string::npos) continue;
+                dot = clean.size();
+            }
+            else if (dot != std::string::npos && clean.size() > dot + 1) continue;
+            clean += c;
+        }
+        float value = utils::numFromString<float>(clean).unwrapOr(0.f);
+        if (value > 100.f) clean = "100";
+        if (clean != typed) m_percent->setString(clean);
+        m_setup.to = nullptr;
+        m_setup.toPercent = std::clamp(std::round(value * 10.f) / 10.f, 0.f, 100.f);
+        this->update();
+    }
+
+    void typedCount(std::string const& typed) {
+        m_setup.count = std::clamp(utils::numFromString<int>(typed).unwrapOr(0), 0, core::MAX_LOOP_COUNT);
+        this->update();
+    }
+
+    void setCount(int count) {
+        m_setup.count = std::clamp(count, 0, core::MAX_LOOP_COUNT);
+        m_count->setString(std::to_string(m_setup.count));
+        this->update();
+    }
+
+    void update() {
+        m_from->setString(m_setup.from ? spCaption(m_setup.from, true).c_str() : core::label(nullptr).c_str());
+        m_from->setFntFile(text::fontFor(m_from->getString()));
+        m_from->limitLabelWidth(2 * ARROW_AT - 30.f, 0.5f, 0.1f);
+
+        std::string note = m_setup.to ? spCaption(m_setup.to, false)
+            : str(m_setup.toPercent >= 100.f ? Msg::LoopToLevelEnd : Msg::LoopToOwn);
+        m_toNote->setString(note.c_str());
+        m_toNote->setFntFile(text::fontFor(note));
+        m_toNote->limitLabelWidth(2 * ARROW_AT, 0.35f, 0.1f);
+
+        bool endless = m_setup.endless;
+        m_count->setVisible(!endless);
+        m_endlessSign->setVisible(endless);
+        setActive(m_minus, !endless && m_setup.count > 0);
+        setActive(m_plus, !endless && m_setup.count < core::MAX_LOOP_COUNT);
+
+        auto problem = core::loopProblem(m_setup);
+        auto state = core::loopState();
+        std::string hint;
+        auto color = WARNING_COLOR;
+        if (problem == core::LoopProblem::EndNotPast) hint = str(Msg::LoopEndNotPast);
+        else if (problem == core::LoopProblem::NoCount) hint = str(Msg::LoopNoCount);
+        else if (state.on) {
+            // What's on: the part set up last, which may differ from what's picked here now.
+            auto on = core::loopSetup();
+            int done = on.inRow ? state.streak : state.passes;
+            hint = text::format(Msg::LoopOnNow, on.endless ? std::to_string(done) : fmt::format("{}/{}", done, on.count));
+            color = ON_COLOR;
+        }
+        m_hint->setString(hint.c_str());
+        m_hint->setFntFile(text::fontFor(hint));
+        m_hint->setColor(color);
+        m_hint->limitLabelWidth(WIDTH - 30.f, 0.42f, 0.1f);
+        // In practice mode Start says why not.
+        setActive(m_start, problem == core::LoopProblem::None || problem == core::LoopProblem::Practice);
+        setActive(m_stop, state.on);
+    }
+
+    void onStart() {
+        if (!core::startLoop(m_setup)) return this->update();
+        auto pause = m_pause;
+        auto from = m_setup.from;
+        core::playFrom(from);
+        if (m_started) m_started();
+        this->onClose(nullptr);
+        // Restarting resumes the game; the restart goes to the part's start.
+        if (pause) pause->onRestart(nullptr);
+    }
+
+    void onStop() {
+        core::stopLoop();
+        this->update();
+        if (m_changed) m_changed();
+    }
+
+public:
+    geode::Label* titleLabel() { return m_title; }
+    using Popup::setTitle;
+
+    static LoopPopup* create(PauseLayer* pause, geode::Function<void()> started, geode::Function<void()> changed) {
+        auto ret = new LoopPopup();
+        if (ret->init(pause, std::move(started), std::move(changed))) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 class SPListPopup : public Popup {
 protected:
     static constexpr float WIDTH = 460.f, HEIGHT = 290.f;
@@ -815,6 +1166,10 @@ protected:
     PauseLayer* m_pause = nullptr;
     ScrollLayer* m_list = nullptr;
     CCLabelBMFont* m_autoPart = nullptr;  // the auto part's length, by its button
+    CCPoint m_clockAt;                    // its button's
+    float m_buttonSize = 28.f;
+    CCMenuItemSpriteExtra* m_loopButton = nullptr;  // repeating a part: left of the length
+    CCLabelBMFont* m_loopPart = nullptr;            // the part repeated now, left of its button
     core::SP m_confirming;  // delete pressed once on this SP
     bool m_stale = false;   // to rebuild once on top
     bool m_built = false;   // rebuilt since: kept scrolled where it was
@@ -864,6 +1219,21 @@ protected:
         m_autoPart->setAnchorPoint({1.f, 0.5f});
         m_autoPart->setID("auto-part-label"_spr);
         m_mainLayer->addChildAtPosition(m_autoPart, Anchor::Center, {at.x - size / 2 - 5.f, at.y});
+        m_clockAt = at;
+        m_buttonSize = size;
+
+        // Repeating a part, left of the length: the game's round green button with its arrows going round, as big.
+        auto loop = CCSprite::createWithSpriteFrameName("GJ_updateBtn_001.png");
+        loop->setScale(size / loop->getContentHeight());
+        m_loopButton = CCMenuItemExt::createSpriteExtra(loop, [this](auto) { this->onLoop(); });
+        m_loopButton->setID("loop-button"_spr);
+        m_buttonMenu->addChildAtPosition(m_loopButton, Anchor::Center, at);
+        m_loopPart = text::label("");
+        m_loopPart->setAnchorPoint({1.f, 0.5f});
+        m_loopPart->setColor({130, 255, 130});
+        m_loopPart->setID("loop-part-label"_spr);
+        m_mainLayer->addChildAtPosition(m_loopPart, Anchor::Center, at);
+        this->showLoop();
 
         auto exportBtn = textButton(str(Msg::Export), [this](auto) { this->onExport(); });
         auto importBtn = textButton(str(Msg::Import), [this](auto) { this->onImport(); });
@@ -891,10 +1261,35 @@ protected:
     }
 
     void onAutoPart() {
-        Ref<CCLabelBMFont> label = m_autoPart;
-        if (auto popup = AutoPartPopup::create([label] { label->setString(seconds(core::autoPartSeconds()).c_str()); })) {
+        Ref<SPListPopup> self = this;
+        if (auto popup = AutoPartPopup::create([self] {
+                self->m_autoPart->setString(seconds(core::autoPartSeconds()).c_str());
+                self->showLoop();
+            })) {
             popup->show();
         }
+    }
+
+    // The repeat button left of the length (as long as it is), and the part repeated now left of it.
+    void showLoop() {
+        float x = m_clockAt.x - m_buttonSize / 2 - 5.f - m_autoPart->getScaledContentWidth() - 8.f - m_buttonSize / 2;
+        m_loopButton->updateAnchoredPosition(Anchor::Center, {x, m_clockAt.y});
+        auto state = core::loopState();
+        std::string part;
+        if (state.on) {
+            auto on = core::loopSetup();
+            part = text::format(Msg::LoopPart, core::loopFromPercent(on), core::loopToPercent(on));
+        }
+        m_loopPart->setString(part.c_str());
+        m_loopPart->setFntFile(text::fontFor(part));
+        m_loopPart->setScale(0.45f);
+        m_loopPart->updateAnchoredPosition(Anchor::Center, {x - m_buttonSize / 2 - 5.f, m_clockAt.y});
+    }
+
+    void onLoop() {
+        Ref<SPListPopup> self = this;
+        auto popup = LoopPopup::create(m_pause, [self] { self->onClose(nullptr); }, [self] { self->showLoop(); });
+        if (popup) popup->show();
     }
 
     void onExport() {
@@ -1070,6 +1465,8 @@ protected:
         content->updateLayout();
         scrollBack(m_list, down);
         m_built = true;
+        // A delete may have turned the repeating off.
+        this->showLoop();
         handleTouchPriority(this);
     }
 
