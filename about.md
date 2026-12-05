@@ -24,8 +24,8 @@ The repeat button in the SP list sets up a part of the level to play over and ov
 to a later SP, the level end, or a percent you type. Reach its end, and you start from its start again right away.
 Set how many passes (or <cy>Endless</c>), <cy>In a row</c> (a death sets the count back to 0) and
 <cy>Pass count</c> notices. On the last pass the repeat turns off, and you play on. It turns off when you switch
-SPs, leave the level or turn on practice mode. The <cy>Repeat a part</c> key (none by default) turns the last part
-you set up on or off.
+SPs, delete the SP it starts or ends at, leave the level or turn on practice mode. The <cy>Repeat a part</c> key
+(none by default) turns the last part you set up on or off.
 
 ## Settings
 
@@ -33,8 +33,8 @@ you set up on or off.
 - <cy>SP recording</c>: to place an SP at any moment, the mod keeps a short record of your run. <cy>Always</c>,
   <cy>Only in practice</c>, or <cy>Off</c>: then no SPs can be placed, and starting from your SPs works as always.
 - <cy>Same SPs in Low Detail Mode</c> (on by default): your SPs are the same with that mode and without it. The
-  level's high detail objects are created too, not drawn and not collided with, which costs part of the FPS
-  that mode gains.
+  level's high detail objects are created too, not drawn and not collided with. In big levels that costs most
+  of the FPS the mode gains: if you play with it for FPS, turn this off.
 - <cy>Auto part length</c> (for the SPs you place from then on) and <cy>Auto part reserve</c>: see "Your SPs".
 - <cy>Block control in the auto part</c>: on, your clicks in the auto part do nothing; off, a click there gives
   you control right away.
@@ -104,6 +104,12 @@ or SPs and versions of one level, and delete them to free up space.
 - While the file window of <cy>Export</c> or <cy>Import</c> is open, don't click the game: in full screen the
   window goes behind it. If that happens, right-click the game on the taskbar and pick <cy>Close window</c>: the
   game stays open, and the file window comes back.
+- In some levels, objects that triggers move after the player (a speed portal that follows them, say) can stand
+  elsewhere at the start from an SP, just as at the game's own practice checkpoints. The auto part may then take a
+  portal your run didn't.
+- In your own levels (from the editor) with a mod that changes the level's objects (Eclipse's Layout Mode), no notice
+  says that your SPs there were placed without that mod, or with it: the SP list is just empty. Turn the mod off (or
+  on) and enter the level again.
 
 ## Bugs and ideas
 

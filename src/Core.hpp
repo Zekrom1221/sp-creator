@@ -71,9 +71,15 @@ namespace core {
         bool notices = true;    // a notice with the count on each pass
     };
     constexpr int MAX_LOOP_COUNT = 999;
-    // Where the part starts and ends, in percents (its start's: the level start 0).
+    // The shortest part, in percents: the step of its percent field. A shorter one would be passed right at its start,
+    // a restart each frame.
+    constexpr float MIN_LOOP_PART = 0.1f;
+    // Where the part starts and ends, in percents. The level start's is where the level really starts: 0, or the
+    // percent of the startpos it picked itself (a level of your own with one on).
     float loopFromPercent(LoopSetup const& setup);
     float loopToPercent(LoopSetup const& setup);
+    // Its end is past its start, by MIN_LOOP_PART at least (an SP's: further in x too).
+    bool loopEndPast(LoopSetup const& setup);
     // What to set up the part with: the last one set up in this entry of the level, or from the SP restarts go to
     // (the level start from a startpos of the level) to the next SP (the level's end past the last).
     LoopSetup loopSetup();
@@ -89,6 +95,8 @@ namespace core {
     // Sets the part up and turns repeating on (loopProblem() None): the restart from its start is the caller's
     // (the pause menu's restart). Otherwise says why not, and returns false.
     bool startLoop(LoopSetup const& setup);
+    // "Repeat a part: 20.0–30.0%", under the notice of the restart to its start, once it's on.
+    void notifyLoopOn();
     void stopLoop();
 
     // Changes with every level entered; 0 out of levels. Tells whether a file dialog came back to the

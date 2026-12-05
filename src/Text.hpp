@@ -199,6 +199,7 @@ namespace text {
         LoopNotInPractice,
         LoopNotPicked,
         LoopPart,         // {from percent} {to percent}
+        LoopOn,           // {LoopPart}
         // On entering a level (main.cpp, notifyLoaded), under the notice of what's loaded.
         ReservesDamaged,  // {count}
         SharedHidden,     // {count}

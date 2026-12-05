@@ -157,6 +157,9 @@ struct Session {
     std::vector<Ref<StartPosObject>> retired;
     // The x of the startpos the last attempt started from (the level start: -infinity): which way a switcher went.
     float startedAtX = -std::numeric_limits<float>::infinity();
+    // Where the last attempt from the level start began: the x of the startpos the game picked for it (a level of
+    // your own with one on), or -infinity. The game picks it in its restart, so levelStartPos may not have it.
+    float levelStartX = -std::numeric_limits<float>::infinity();
     int objectsMade = 0;                           // through addObject
     bool madeEarly = false;                        // the SPs' objects made as the level finished its own (madeEarly)
     StartPosObject* levelStartPos = nullptr;       // the startpos the level itself picked (owned by the level)
@@ -184,6 +187,9 @@ int g_sessionCount = 0;  // levels entered
 float g_stepDt = 0;
 bool g_stepHalf = false, g_stepLast = false;
 double g_stepUnit = 1;
+// Steps of the game's frame before this one: the player's m_position may be that many steps back (staleX), more in a
+// long frame (a lag spike, a low FPS) than in the run's frame there.
+int g_stepInFrame = 0;
 
 // A step's time in steps of 240 a second: the game passes 1/240 s, Physics Bypass 1/TPS. A time warp trigger
 // doesn't change it (the game makes more steps instead: Dash's 0.2 makes five times as many, each still 1/240),
@@ -1226,7 +1232,8 @@ void takeCut(PlayLayer* pl) {
     // stale frame alone made it 2.60), next to a frame the game moved the player for, a whole frame's way.
     auto step = runStep(from.frames, static_cast<size_t>(f));
     float off = std::abs(now.x - rec.x);
-    float most = std::max(cutSteps(CUT_STEPS_OFF, step) * step.x, CUT_MIN_OFF);
+    // The player's place now up to the steps of this frame so far back too.
+    float most = std::max((cutSteps(CUT_STEPS_OFF, step) + static_cast<float>(g_stepInFrame)) * step.x, CUT_MIN_OFF);
     CheckpointObject* cp = off <= most && now.dual == rec.dual ? pl->createCheckpoint() : nullptr;
     if (!cp) {
         log::warn("SP {}: no length of {} steps: at its start the player is {:.2f} off the run (up to {:.2f}; {:.2f} a step, "
@@ -1329,7 +1336,10 @@ void playStep(PlayLayer* pl, double unit) {
         int i = static_cast<int>(std::lround(c));
         bool whole = std::abs(c - i) < SAME_TIME;
         trackDiff(now, sp.frames, std::min(i, n - 1), pb.autoX, pb.autoY, pb.autoCam, pb.camShift);
-        if (pb.cut) {
+        // Not in a frame of more steps than the run's there (a lag spike, a lower FPS): the player's place now is the
+        // frame's first step's, the drift only how much longer the frame is. In a frame of N steps the run's place
+        // was at most N - 1 steps back.
+        if (pb.cut && g_stepInFrame < runStep(sp.frames, static_cast<size_t>(std::min(i, n - 1))).steps) {
             float y = 0, cam = 0;
             trackDiff(now, sp.frames, std::min(i, n - 1), pb.cutDrift, y, cam);
         }
@@ -1598,6 +1608,8 @@ std::shared_ptr<StartPoint> spFrom(Snapshot const& snap, int end, double endCloc
     return sp;
 }
 
+bool repeatingPart();
+
 bool placeSP() {
     auto pl = PlayLayer::get();
     if (!canUseKeys(pl) || pl->m_player1->m_isDead) return false;
@@ -1677,7 +1689,8 @@ bool placeSP() {
     sps.insert(at, sp);
     addObjectFor(pl, *sp);
     sortGameList(pl);
-    choose(sp);
+    // A part repeating goes on: restarts stay at its start, after a death too; the new SP is only added, not picked.
+    if (!repeatingPart()) choose(sp);
     // The run after the handoff, for a look at how starts from the SP go on from there: what's recorded of it so far,
     // and the rest as it comes (collectTail).
     r.tailFor = sp;
@@ -1695,7 +1708,7 @@ bool placeSP() {
         r.tailLastClock = r.times.back();
     }
     g_session.unsaved.push_back(sp);
-    notify(NotificationIcon::Success, Msg::Placed, goingTo(current()));
+    notify(NotificationIcon::Success, Msg::Placed, goingTo(Entry{sp}));
     log::info("SP {} placed at x {:.1f} ({:.2f}%): spawn from step {}, auto part {} steps, {} inputs, practice {}; "
         "reserve {} steps; {} steps before the key, at x {:.1f} ({:.2f}%)", sp->id, sp->x, sp->percent, snap->step,
         sp->handoff(), sp->inputs.size(), pl->m_isPracticeMode, sp->reserveSteps(), now - end, nowX,
@@ -1768,6 +1781,10 @@ struct Loop {
     bool offLater = false;   // turned off by going elsewhere: said in the next frame (loopOffLater)
 };
 Loop g_loop;
+
+bool repeatingPart() {
+    return g_loop.on;
+}
 
 // What leaving the level takes, while its objects still exist (checkpoints point into them): from onQuit, or when it
 // was left some other way (leftWithoutQuit).
@@ -1970,6 +1987,7 @@ bool loopKey() {
     if (!core::startLoop(g_loop.setup)) return true;
     Entry to{g_loop.setup.from};
     notify(goingTo(to));
+    core::notifyLoopOn();
     if (paused) restartPaused(pl, to);
     else restartFrom(pl, to);
     return true;
@@ -2313,8 +2331,23 @@ void setAutoPartSeconds(double seconds) {
     log::info("Auto part length: {:.2f} s, from the SP list", seconds);
 }
 
+// The x restarts from the part's start begin at (the level start: Session::levelStartX).
+float loopFromX(LoopSetup const& setup) {
+    return setup.from ? setup.from->x : g_session.levelStartX;
+}
+
 float loopFromPercent(LoopSetup const& setup) {
-    return setup.from ? setup.from->percent : 0.f;
+    if (setup.from) return setup.from->percent;
+    auto pl = PlayLayer::get();
+    float x = g_session.levelStartX;
+    return pl && x > -std::numeric_limits<float>::infinity() ? startPosPercent(pl, x) : 0.f;
+}
+
+bool loopEndPast(LoopSetup const& setup) {
+    float to = setup.to ? setup.to->percent : setup.toPercent;
+    // The typed percent is in tenths, the start's isn't: 1e-4 for the float's rounding of a tenth.
+    bool longEnough = to - loopFromPercent(setup) >= MIN_LOOP_PART - 1e-4f;
+    return longEnough && (!setup.to || setup.to->x > loopFromX(setup));
 }
 
 float loopToPercent(LoopSetup const& setup) {
@@ -2327,8 +2360,12 @@ LoopSetup loopSetup() {
     LoopSetup out;
     // A startpos of the level: from the level start.
     out.from = s.active;
-    float fromX = s.active ? s.active->x : -std::numeric_limits<float>::infinity();
-    auto next = std::find_if(s.sps.begin(), s.sps.end(), [&](SP const& sp) { return sp->x > fromX; });
+    // The next SP far enough for a part.
+    auto next = std::find_if(s.sps.begin(), s.sps.end(), [&](SP const& sp) {
+        LoopSetup to = out;
+        to.to = sp;
+        return loopEndPast(to);
+    });
     if (next != s.sps.end()) out.to = *next;
     out.toPercent = out.to ? out.to->percent : 100.f;
     return out;
@@ -2341,9 +2378,7 @@ LoopState loopState() {
 LoopProblem loopProblem(LoopSetup const& setup) {
     auto pl = PlayLayer::get();
     if (pl && pl->m_isPracticeMode) return LoopProblem::Practice;
-    bool past = setup.to ? setup.to->x > (setup.from ? setup.from->x : -std::numeric_limits<float>::infinity())
-                         : setup.toPercent > loopFromPercent(setup);
-    if (!past) return LoopProblem::EndNotPast;
+    if (!loopEndPast(setup)) return LoopProblem::EndNotPast;
     if (!setup.endless && setup.count <= 0) return LoopProblem::NoCount;
     return LoopProblem::None;
 }
@@ -2377,6 +2412,12 @@ bool startLoop(LoopSetup const& asked) {
         l.setup.endless ? std::string("endless") : fmt::format("{} passes", l.setup.count), l.setup.inRow ? ", in a row" : "",
         l.setup.notices ? "" : ", no notices");
     return true;
+}
+
+void notifyLoopOn() {
+    if (!g_loop.on) return;
+    auto part = text::format(Msg::LoopPart, loopFromPercent(g_loop.setup), loopToPercent(g_loop.setup));
+    notifyUnder(text::format(Msg::LoopOn, part));
 }
 
 void stopLoop() {
@@ -2481,8 +2522,9 @@ $on_mod(Loaded) {
 }
 
 // High detail objects made in Low Detail Mode stay out of every section (storage::keepsHighDetail()): not added, not
-// moved between them (the game would take one out of a section it isn't in). The game moves objects between sections
-// each frame, so these hooks are on only while some are out (syncSectionHooks()): play is as without the mod otherwise.
+// taken out of one they aren't in. The game moves a moved object between sections through these two (in
+// updateObjectSection, which it calls for every object moved, each frame: a hook there cost BPATA a third of its FPS).
+// They're on only while some are out (syncSectionHooks()): play is as without the mod otherwise.
 // Filled as the hooks are made (onModify, in static initialization): a function's own, there before any of it.
 std::vector<Hook*>& sectionHooks() {
     static std::vector<Hook*> hooks;
@@ -2491,8 +2533,7 @@ std::vector<Hook*>& sectionHooks() {
 
 class $modify(SPCHighDetailSections, GJBaseGameLayer) {
     static void onModify(auto& self) {
-        for (auto name : {"GJBaseGameLayer::addToSection", "GJBaseGameLayer::updateObjectSection",
-                 "GJBaseGameLayer::removeObjectFromSection"}) {
+        for (auto name : {"GJBaseGameLayer::addToSection", "GJBaseGameLayer::removeObjectFromSection"}) {
             auto hook = self.getHook(name);
             if (hook.isErr()) {
                 log::error("No {} hook: {}", name, hook.unwrapErr());
@@ -2504,16 +2545,17 @@ class $modify(SPCHighDetailSections, GJBaseGameLayer) {
     }
 
     void addToSection(GameObject* object) {
+#ifdef SPC_SMOKE
+        sectionCall(0, object);
+#endif
         if (storage::keptOut(this, object)) return;
         GJBaseGameLayer::addToSection(object);
     }
 
-    void updateObjectSection(GameObject* object) {
-        if (storage::keptOut(this, object)) return;
-        GJBaseGameLayer::updateObjectSection(object);
-    }
-
     void removeObjectFromSection(GameObject* object) {
+#ifdef SPC_SMOKE
+        sectionCall(1, object);
+#endif
         if (storage::keptOut(this, object)) return;
         GJBaseGameLayer::removeObjectFromSection(object);
     }
@@ -2522,6 +2564,9 @@ class $modify(SPCHighDetailSections, GJBaseGameLayer) {
 // On while any layer keeps high detail objects out (from its keepHighDetailOut() till it goes).
 void syncSectionHooks() {
     bool on = storage::keepingOut();
+#ifdef SPC_SMOKE
+    on = on || g_forceSectionHooks;
+#endif
     int turned = 0;
     for (auto hook : sectionHooks()) {
         if (hook->isEnabled() == on) continue;
@@ -2549,6 +2594,7 @@ class $modify(SPCBaseLayer, GJBaseGameLayer) {
         }
         g_stepDt = dt;
         g_stepHalf = isHalfTick;
+        g_stepInFrame = g_stepLast ? 0 : g_stepInFrame + 1;
         g_stepLast = isLastTick;
         g_stepUnit = stepUnit(dt);
         if (pl->m_player1 && !pl->m_isPlatformer) {
@@ -2804,6 +2850,9 @@ class $modify(SPCPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         leftWithoutQuit(g_session.layer, "straight into another level");
         g_session = Session{};
+        // A level left mid-frame: its first step is a frame's first.
+        g_stepInFrame = 0;
+        g_stepLast = true;
         g_session.layer = this;
         g_session.hiding = hideLevelStartPoses();
         g_sessionCount++;
@@ -2896,6 +2945,7 @@ class $modify(SPCPlayLayer, PlayLayer) {
         startPlayback(this);
         auto& s = g_session;
         s.startedAtX = m_startPosObject ? m_startPosObject->getPositionX() : -std::numeric_limits<float>::infinity();
+        if (!s.active && !s.activeLevel && !spOf(m_startPosObject)) s.levelStartX = s.startedAtX;
         smoke::restarted(this);
     }
 

@@ -1981,12 +1981,33 @@ void checkHighDetail(PlayLayer* pl, std::string_view tag) {
         }
     }
     size_t drawn = 0, active = 0;
+    // QA 1.1.0: which kept-out objects are drawn or active (up to 5 of each).
+    auto describeOut = [](GameObject* obj) {
+        std::vector<int> groups;
+        for (short i = 0; obj->m_groups && i < obj->m_groupCount; i++) groups.push_back((*obj->m_groups)[i]);
+        auto fx = typeinfo_cast<EffectGameObject*>(obj);
+        return fmt::format("object {} (unique {}) type {} at {:.0f},{:.0f}, groups [{}], parent {}, visible {}, opacity {}, "
+            "invisible {}, hide {}, disabled {}, activated {}, section {}/{}/{}, spawn {} touch {}", obj->m_objectID,
+            obj->m_uniqueID, static_cast<int>(obj->m_objectType), obj->getPositionX(), obj->getPositionY(),
+            fmt::join(groups, " "), obj->getParent() ? typeid(*obj->getParent()).name() : "none", obj->isVisible(),
+            static_cast<int>(obj->getOpacity()), obj->m_isInvisible, obj->m_isHide, obj->m_isDisabled,
+            obj->m_isActivated, obj->m_outerSectionIndex, obj->m_middleSectionIndex, obj->m_innerSectionIndex,
+            fx && fx->m_isSpawnTriggered, fx && fx->m_isTouchTriggered);
+    };
+    std::vector<std::string> outSamples;
     for (auto obj : g_highDetail.out) {
-        if (obj->getParent() && obj->isVisible()) drawn++;
+        if (obj->getParent() && obj->isVisible()) {
+            drawn++;
+            if (outSamples.size() < 5) outSamples.push_back("drawn: " + describeOut(obj));
+        }
     }
     for (int i = 0; i < pl->m_activeObjectsCount && i < static_cast<int>(pl->m_activeObjects.size()); i++) {
-        if (g_highDetail.out.contains(pl->m_activeObjects[i])) active++;
+        if (g_highDetail.out.contains(pl->m_activeObjects[i])) {
+            active++;
+            if (outSamples.size() < 10) outSamples.push_back("active: " + describeOut(pl->m_activeObjects[i]));
+        }
     }
+    for (auto const& s : outSamples) log::info("Smoke test: HD {}: {}", tag, s);
     log::info("Smoke test: HD {}: {} objects, {} high detail, {} kept out of play; {} in sections ({} of those kept "
         "out), drawn {}, active {}; Low Detail Mode {} (the level's: {})", tag, all, high, g_highDetail.out.size(),
         inSections, outIn, drawn, active, pl->m_lowDetailMode, pl->m_level->m_lowDetailModeToggled);

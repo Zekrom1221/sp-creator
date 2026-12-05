@@ -59,7 +59,7 @@
             "type": "bool",
             "default": true,
             "name": "Same SPs in Low Detail Mode",
-            "description": "On: in <cy>Low Detail Mode</c> the level's high detail objects are made too, but not drawn and not collided with, so your SPs are the same with that mode and without it. It takes back part of the FPS that mode gives. Off: SPs placed with <cy>Low Detail Mode</c> are apart from the others. A level that already has SPs placed apart keeps them so. Applies when you enter a level."
+            "description": "On: in <cy>Low Detail Mode</c> the level's high detail objects are made too, but not drawn and not collided with, so your SPs are the same with that mode and without it. In big levels that takes back most of the FPS that mode gives: if you play with it for FPS, turn this off. Off: SPs placed with <cy>Low Detail Mode</c> are apart from the others. A level that already has SPs placed apart keeps them so. Applies when you enter a level."
         },
         "switcher": {
             "type": "bool",

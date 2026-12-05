@@ -31,6 +31,7 @@
 
 #include <fstream>
 #include <set>
+#include <thread>
 
 void dumpCommands(PlayLayer* pl, std::string_view tag, int group);
 
@@ -49,8 +50,19 @@ struct Perf {
     std::vector<double> scenes;                 // each frame's whole scene, update and drawing (µs)
     std::vector<double> intervals;              // from one frame's scene to the next one's (µs)
     std::optional<std::chrono::steady_clock::time_point> lastScene;
+    // The section hooks (SPCHighDetailSections) while measured: add, remove; all of them and high detail ones.
+    std::array<uint64_t, 2> sectionCalls{}, sectionHigh{};
 };
 Perf g_perf;
+// "sectionhooks:on": the section hooks on from the next level on, with nothing kept out too (what they cost by
+// themselves); "sectionhooks:auto": as the mod has them.
+bool g_forceSectionHooks = false;
+
+void sectionCall(size_t kind, GameObject* obj) {
+    if (!g_perf.on) return;
+    g_perf.sectionCalls[kind]++;
+    if (obj && obj->m_isHighDetail) g_perf.sectionHigh[kind]++;
+}
 
 // In ms: mean, median, 95th and 99th percentile, max.
 std::string perfLine(std::vector<double> v) {
@@ -88,6 +100,9 @@ void perfReport(PlayLayer* pl, std::string_view tag) {
     double between = perfSum(p.intervals);
     log::info("PERF {}: between frames {}; {:.1f} FPS", tag, perfLine(p.intervals),
         between > 0 ? static_cast<double>(p.intervals.size()) * 1e6 / between : 0.0);
+    double n = std::max<double>(1.0, static_cast<double>(frames.size()));
+    log::info("PERF {}: section hooks a frame: add {:.0f} ({:.0f} high detail), remove {:.0f} ({:.0f})",
+        tag, p.sectionCalls[0] / n, p.sectionHigh[0] / n, p.sectionCalls[1] / n, p.sectionHigh[1] / n);
 }
 
 struct RefRow {
@@ -105,6 +120,8 @@ struct SmokeTest {
     float watchX = NAN;        // "watch:<x>": the speed portals placed at this x, where they are, every few steps
     int camWatch = 0;          // "camwatch:<steps>": the camera every few steps for that many steps (CAM)
     float checkpointAtX = NAN; // "checkpoint_at:<x>": a practice checkpoint of the game's own once the player is there
+    float lagAtX = NAN;        // "lag:<ms>:<x>": one step that long once the player is there (a lag spike)
+    int lagMs = 0;
     bool active = false;
     std::vector<float> placeAtX;
     size_t placed = 0;
@@ -120,6 +137,7 @@ struct SmokeTest {
     bool deathPhase = false;   // an attempt from an SP that ends in a real death (no noclip, no input)
     bool dying = false;
     bool died = false;     // that death came, in the game's destroyPlayer now
+    bool dieOwn = false;   // "die_next:own": after that death the game restarts as it does (no next phase of the test)
     bool cleanup = false;      // delete the saved SPs at the end
     int compat = 0;            // phases with other mods' ways in (see smokeCompat)
     int takeoverAt = -1;       // auto part step to press at, ending the auto part
@@ -728,7 +746,8 @@ char const* asideKind(storage::AsideFor why) {
 void smokeTransfer() {
     auto& t = g_smoke;
     auto dir = disk::saveDir();
-    auto path = dir / t.exportTo;
+    // UTF-8, as "open:" takes it (a std::string path would be read in the Windows code page).
+    auto path = dir / std::filesystem::path(utils::string::utf8ToWide(t.exportTo));
     int packed = 0;
     auto exported = transfer::pack(g_session.sps, packed);
     if (exported.isErr()) {
@@ -964,7 +983,7 @@ void smokeCheckSaved() {
 
 // At the level start: SPs from a file, as on another computer.
 void smokeImport() {
-    auto path = disk::saveDir() / g_smoke.importFrom;
+    auto path = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(g_smoke.importFrom));
     auto pack = transfer::open(path);
     if (pack.isErr()) return log::error("Smoke test: import of {} refused: {}", path, pack.unwrapErr());
     std::vector<bool> picked;
@@ -1787,7 +1806,7 @@ void smokeDescribe(std::string const& tag) {
     uintmax_t bytes = 0;
     if (auto level = storage::level()) {
         key = level->key;
-        auto dir = disk::saveDir() / g_smoke.storageRoot / level->key;
+        auto dir = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(g_smoke.storageRoot)) / std::filesystem::path(utils::string::utf8ToWide(level->key));
         std::error_code ec;
         for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
             files.push_back(disk::pathString(it->path().filename()));
@@ -2152,7 +2171,7 @@ void smokeSetting(std::string const& key, std::string const& value) {
         restores.push_back([key, was] { Mod::get()->setSettingValue<std::string>(key, was); });
         mod->setSettingValue<std::string>(key, value);
     }
-    else if (key == "place-sp" || key == "prev-sp" || key == "next-sp" || key == "delete-sp") {
+    else if (key == "place-sp" || key == "prev-sp" || key == "next-sp" || key == "delete-sp" || key == "repeat-part") {
         // A key named as for "key:" (one, no modifiers).
         auto setting = std::static_pointer_cast<KeybindSettingV3>(mod->getSetting(key));
         if (!setting) return log::error("Smoke test: no keybind setting {}", key);
@@ -2289,6 +2308,22 @@ void smokeUpdate(std::string const& op, std::string const& rest) {
         t.updateUrl = rest.empty() ? update::LATEST_URL : rest;
         return next();
     }
+    // "update_reply_big:<KB>" ("update_reply_big:<KB>:junk"): a status 200 answer of that size, a newer release with a
+    // long text (or that much that isn't JSON), as a scenario's JSON can't carry one (its config goes on a command line).
+    if (op == "update_reply_big") {
+        auto parts = utils::string::split(rest, ":");
+        size_t kb = parts.empty() ? 1024 : utils::numFromString<size_t>(parts[0]).unwrapOr(1024);
+        bool junk = parts.size() > 1 && parts[1] == "junk";
+        std::string filler(kb * 1024, 'x');
+        auto body = junk ? filler
+                         : fmt::format("{{\"tag_name\":\"v9.9.9\",\"html_url\":\"{}tag/v9.9.9\",\"body\":\"{}\"}}",
+                               update::RELEASES_PAGE, filler);
+        auto start = std::chrono::steady_clock::now();
+        update::take(200, body, "", smokeUpdateVersion());
+        log::info("Smoke test: UPDATE_REPLY_BIG {} bytes{} taken in {:.1f} ms", body.size(), junk ? " (junk)" : "",
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        return next();
+    }
     if (op == "update_popup") {
         if (!update::found()) log::error("Smoke test: update_popup: nothing found");
         update::showPopup();
@@ -2419,6 +2454,18 @@ void nextAction() {
         pl->resetLevel();
         return;
     }
+    // "back": Esc as the game's window hands it on (CCKeypadDispatcher, keyBackClicked): the pause menu in a level, a
+    // popup on top closed. What it opened, if anything, the next step's state shows.
+    if (op == "back") {
+        // As "pause": the test keeps the game from pausing (keepsPlaying) unless it asks for it.
+        t.pausing = true;
+        bool took = CCDirector::get()->getKeypadDispatcher()->dispatchKeypadMSG(kTypeBackClicked);
+        t.pausing = false;
+        auto scene = CCScene::get();
+        log::info("Smoke test: Esc given (keypad back), taken {}; pause menu {}", took,
+            scene && scene->getChildByType<PauseLayer>(0) ? "there" : "not there");
+        return afterFrames(20, nextAction);
+    }
     if (op == "key") {
         auto key = keyNamed(args.empty() ? "" : args[0]);
         if (key == KEY_None) {
@@ -2533,7 +2580,27 @@ void nextAction() {
         smokeImport();
         return next();
     }
+    // "import_replace:<file>:<save|delete>": "Replace all" of the import popup with the SPs of a file that aren't here
+    // yet picked (as "import"), its SPs here saved in a version first or deleted.
+    if (op == "import_replace") {
+        auto path = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(args.empty() ? "" : args[0]));
+        auto pack = transfer::open(path);
+        if (pack.isErr()) {
+            log::error("Smoke test: import of {} refused: {}", path, pack.unwrapErr());
+            return next();
+        }
+        std::vector<bool> picked;
+        for (auto const& item : pack.unwrap().items) picked.push_back(!item.here && !item.repeated);
+        bool save = args.size() > 1 && args[1] == "save";
+        size_t before = sps.size();
+        auto result = transfer::take(pack.unwrap(), picked, save ? core::Replace::SaveVersion : core::Replace::Delete);
+        log::info("Smoke test: replaced ({}) from {}: {} added, {} failed, {} not moved, {} SPs before, {} now", save ? "saved first" : "deleted",
+            path, result.added, result.failed, result.notMoved, before, g_session.sps.size());
+        return afterFrames(5, nextAction);
+    }
     if (op == "transfer") {
+        // "transfer:<file>": to that file (in the mod's save dir) from now on.
+        if (!rest.empty()) t.exportTo = rest;
         if (t.exportTo.empty()) t.exportTo = "smoke-qa-export.spcreator";
         if (!sps.empty()) smokeTransfer();
         return next();
@@ -3022,9 +3089,11 @@ void nextAction() {
         g_smoke.lookLog = rest == "on";
         return next();
     }
-    // The next hit outside an auto part a real death (no noclip): another mod's switch after death, a respawn.
+    // The next hit outside an auto part a real death (no noclip): another mod's switch after death, a respawn. After
+    // it the test starts from its next SP; "die_next:own": the game's own restart after it (a repeated part's).
     if (op == "die_next") {
         t.dying = true;
+        t.dieOwn = rest == "own";
         return next();
     }
     // Repeating a part, as the popup's Start sets it up: "loop:<from>:<to>:<count>[:<flags>]", from -1 the level start
@@ -3102,6 +3171,41 @@ void nextAction() {
             log::info("Smoke test: typed \"{}\" into {}, it holds \"{}\"", typed, id, std::string(input->getString()));
         }
         return afterFrames(5, nextAction);
+    }
+    // "type:<id>:<text>": the whole field selected and the text typed (or pasted) the way the keyboard puts it in:
+    // through the field's filter and length limit, unlike "input:". An empty text erases the field (Backspace).
+    if (op == "type") {
+        auto id = fmt::format("{}/{}", Mod::get()->getID(), args.empty() ? "" : args[0]);
+        auto typed = args.size() > 1 ? rest.substr(args[0].size() + 1) : std::string();
+        auto input = typeinfo_cast<TextInput*>(CCScene::get()->getChildByIDRecursive(id));
+        if (!input) log::error("Smoke test: no text field {}", id);
+        else {
+            std::string was = input->getString();
+            // As a click on the field and Ctrl+A, then the keys: the text goes to the field the keyboard is attached to.
+            input->focus();
+            input->setSelection(0, -1);
+            auto ime = CCIMEDispatcher::sharedDispatcher();
+            if (typed.empty()) ime->dispatchDeleteBackward();
+            else ime->dispatchInsertText(typed.c_str(), static_cast<int>(typed.size()), KEY_None);
+            input->unfocus();
+            log::info("Smoke test: keyboard typed \"{}\" into {} (it held \"{}\"), it holds \"{}\"", typed, id, was,
+                std::string(input->getString()));
+        }
+        return afterFrames(5, nextAction);
+    }
+    // "lag:<ms>": this frame that long now; "lag:<ms>:<x>": one step that long once player 1 is at x (a lag spike
+    // where an SP gets placed, say), once.
+    if (op == "lag") {
+        int ms = std::clamp(arg(0, 250), 1, 5000);
+        if (args.size() > 1) {
+            g_smoke.lagMs = ms;
+            g_smoke.lagAtX = utils::numFromString<float>(args[1]).unwrapOr(NAN);
+            log::info("Smoke test: LAG {} ms armed for x {:.1f}", ms, g_smoke.lagAtX);
+            return next();
+        }
+        log::info("Smoke test: LAG {} ms now at x {:.1f}", ms, pl->m_player1->m_position.x);
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        return next();
     }
     // The auto part's length setting as Geode read it from mod.json: its arrows' and slider's steps.
     // Each SP's percent: as placed (the game's then, what other mods get at a restart), by the level's time at its x
@@ -3220,6 +3324,11 @@ void nextAction() {
             perfReport(pl, tag);
             g_perf.on = false;
         }
+        return next();
+    }
+    if (op == "sectionhooks") {
+        g_forceSectionHooks = rest == "on";
+        log::info("Smoke test: section hooks {} from the next level on", g_forceSectionHooks ? "forced on" : "as the mod has them");
         return next();
     }
     if (op == "watch") {
@@ -3377,6 +3486,51 @@ void nextAction() {
         log::info("Smoke test: TRIGGERS {}: {} found", rest, count);
         return next();
     }
+    // "hdprobe:<tag>": the level's high detail objects that may matter to play (QA 1.1.0, Same SPs in Low Detail Mode):
+    // by type (GameObjectType), the high detail triggers (spawn / touch triggered ones apart), and the other triggers
+    // aiming at a group with a high detail object in it, by trigger ID; up to 10 of each kind with where they are.
+    if (op == "hdprobe") {
+        std::map<int, int> hdTypes, hdTriggers, aimingAt;
+        std::set<int> hdGroups;
+        int hd = 0, hdSpawned = 0;
+        std::vector<std::string> samples;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj->m_isHighDetail) continue;
+            hd++;
+            hdTypes[static_cast<int>(obj->m_objectType)]++;
+            for (short i = 0; obj->m_groups && i < obj->m_groupCount; i++) hdGroups.insert((*obj->m_groups)[i]);
+            if (auto fx = typeinfo_cast<EffectGameObject*>(obj)) {
+                hdTriggers[obj->m_objectID]++;
+                hdSpawned += fx->m_isSpawnTriggered || fx->m_isTouchTriggered;
+                if (samples.size() < 10) {
+                    samples.push_back(fmt::format("HD trigger {} at {:.0f},{:.0f} target {} spawn {} touch {}", obj->m_objectID,
+                        obj->getPositionX(), obj->getPositionY(), fx->m_targetGroupID, fx->m_isSpawnTriggered,
+                        fx->m_isTouchTriggered));
+                }
+            }
+        }
+        int aimSamples = 0;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            auto fx = typeinfo_cast<EffectGameObject*>(obj);
+            if (!fx || obj->m_isHighDetail || !hdGroups.contains(fx->m_targetGroupID) || fx->m_targetGroupID == 0) continue;
+            aimingAt[obj->m_objectID]++;
+            if (aimSamples++ < 10) {
+                samples.push_back(fmt::format("trigger {} at {:.0f},{:.0f} aims at group {} (high detail objects in it), spawn {} touch {}",
+                    obj->m_objectID, obj->getPositionX(), obj->getPositionY(), fx->m_targetGroupID, fx->m_isSpawnTriggered,
+                    fx->m_isTouchTriggered));
+            }
+        }
+        auto join = [](std::map<int, int> const& m) {
+            std::vector<std::string> out;
+            for (auto [k, v] : m) out.push_back(fmt::format("{}:{}", k, v));
+            return fmt::format("{}", fmt::join(out, " "));
+        };
+        log::info("Smoke test: HDPROBE {}: {} high detail objects; by type [{}]; high detail triggers [{}] ({} spawn/touch "
+            "triggered); {} groups with high detail objects; other triggers aiming at them [{}]", rest, hd, join(hdTypes),
+            join(hdTriggers), hdSpawned, hdGroups.size(), join(aimingAt));
+        for (auto const& s : samples) log::info("Smoke test: HDPROBE {}: {}", rest, s);
+        return next();
+    }
     if (op == "step_probe") {
         g_stepProbe.tag = rest;
         g_stepProbe.left = 1001;  // starts at the next step
@@ -3483,12 +3637,62 @@ void nextAction() {
         auto level = storage::level();
         if (i < sps.size() && level) {
             core::saveAll();
-            auto path = disk::saveDir() / t.storageRoot / level->key / fmt::format("sp-{}.spc", sps[i]->id);
+            auto path = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(t.storageRoot)) / std::filesystem::path(utils::string::utf8ToWide(level->key)) / fmt::format("sp-{}.spc", sps[i]->id);
             auto bytes = disk::readBinary(path);
             auto res = bytes.isOk() ? disk::writeBinary(path, storage::variantOf(bytes.unwrap(), how))
                                     : Result<>(Err(bytes.unwrapErr()));
             log::info("Smoke test: SP {} file {}: {}", sps[i]->id, how, res.isOk() ? "written" : res.unwrapErr());
         }
+        return next();
+    }
+    // "rsvfile:<SP index>:<how>": SP i's reserve file (sp-<id>.rsv beside its own) as another program, a crash or an
+    // older mod may leave it, the level's SPs saved first: "delete"; "cut" (its first half); "garbage" (as many bytes
+    // of noise); "copy:<j>" (SP j's reserve file in its place: another SP's run); "orphan:<id>" (a copy of it as
+    // sp-<id>.rsv, of no SP file); "spc" (SP i's own file deleted, its reserve left alone).
+    if (op == "rsvfile") {
+        size_t i = static_cast<size_t>(arg(0, 0));
+        auto how = args.size() > 1 ? args[1] : std::string("delete");
+        auto level = storage::level();
+        if (i >= sps.size() || !level) {
+            log::warn("Smoke test: RSVFILE: no SP {}", i);
+            return next();
+        }
+        core::saveAll();
+        auto dir = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(t.storageRoot)) /
+            std::filesystem::path(utils::string::utf8ToWide(level->key));
+        auto rsvOf = [&](int id) { return dir / fmt::format("sp-{}.rsv", id); };
+        auto path = rsvOf(sps[i]->id);
+        std::error_code ec;
+        std::string result = "ok";
+        if (how == "delete") {
+            if (!std::filesystem::remove(path, ec)) result = ec ? ec.message() : "none there";
+        }
+        else if (how == "spc") {
+            if (!std::filesystem::remove(dir / fmt::format("sp-{}.spc", sps[i]->id), ec)) result = ec ? ec.message() : "none there";
+        }
+        else if (how == "cut" || how == "garbage") {
+            auto bytes = disk::readBinary(path);
+            if (bytes.isErr()) result = bytes.unwrapErr();
+            else {
+                auto data = std::move(bytes).unwrap();
+                if (how == "cut") data.resize(data.size() / 2);
+                else for (size_t k = 0; k < data.size(); k++) data[k] = static_cast<uint8_t>((k * 131 + 7) ^ (k >> 5));
+                auto res = disk::writeBinary(path, data);
+                result = res.isOk() ? fmt::format("{} bytes written", data.size()) : res.unwrapErr();
+            }
+        }
+        else if (how == "copy" && args.size() > 2) {
+            size_t j = static_cast<size_t>(arg(2, 0));
+            if (j >= sps.size()) result = "no such SP";
+            else std::filesystem::copy_file(rsvOf(sps[j]->id), path, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) result = ec.message();
+        }
+        else if (how == "orphan" && args.size() > 2) {
+            std::filesystem::copy_file(path, rsvOf(arg(2, 999)), std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) result = ec.message();
+        }
+        else result = "no such way";
+        log::info("Smoke test: RSVFILE SP {} {}: {}", sps[i]->id, rest, result);
         return next();
     }
     log::error("Smoke test: no such step: {}", op);
@@ -3811,6 +4015,11 @@ void beforeStep(PlayLayer* pl) {
                 g_play.sp && g_play.controlling ? fmt::format("SP {} step {}", g_play.sp->id, g_play.step) : std::string("none"));
         }
         lastSpeed = speed;
+        if (!std::isnan(g_smoke.lagAtX) && pl->m_player1->m_position.x >= g_smoke.lagAtX) {
+            g_smoke.lagAtX = NAN;
+            log::info("Smoke test: LAG {} ms at x {:.1f}, step {}", g_smoke.lagMs, pl->m_player1->m_position.x, g_rec.step);
+            std::this_thread::sleep_for(std::chrono::milliseconds(g_smoke.lagMs));
+        }
         if (!std::isnan(g_smoke.checkpointAtX) && pl->m_player1->m_position.x >= g_smoke.checkpointAtX) {
             g_smoke.checkpointAtX = NAN;
             if (auto cp = pl->createCheckpoint()) {
@@ -3993,6 +4202,7 @@ void died(PlayLayer* pl) {
     if (!std::exchange(g_smoke.died, false)) return;
     log::info("Smoke test: died from SP at {:.2f}%: best now {}%, level attempts {}, test mode {}", pl->getCurrentPercent(),
         pl->m_level->m_normalPercent.value(), pl->m_level->m_attempts.value(), pl->m_isTestMode);
+    if (std::exchange(g_smoke.dieOwn, false)) return log::info("Smoke test: the game restarts after that death itself");
     Loader::get()->queueInMainThread(nextSmokePhase);
 }
 

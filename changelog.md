@@ -18,8 +18,8 @@
   *SP 3/21 (8.2%) 0.6 s*.
 - **Same SPs in Low Detail Mode** (on by default): with that mode on, the level's high detail objects are
   created too, but not drawn and not collided with, so your SPs are the same with Low Detail Mode and without it.
-  It costs part of the FPS that mode gains. A level that already has SPs kept separately for Low Detail Mode keeps
-  them so; if it has shared SPs too, a notice says they're hidden until you delete those.
+  In big levels that costs most of the FPS the mode gains: if you play with it for FPS, turn the setting off. A
+  level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs too, a notice says they're hidden until you delete those.
 - **Mods that change a level's objects** (Eclipse's Layout Mode) no longer turn SPs off: SPs placed with such a
   mod are kept separately from those placed without it. If the level's SPs were placed without it, a notice tells
   you to turn it off.

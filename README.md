@@ -100,9 +100,9 @@ as any visit to a site. With *Check for updates* off in the settings, nothing is
   and back up to their own length. If the auto part doesn't go there the way your run did, the length stays as it
   was, and a notice says so.
 - **Low Detail Mode.** With *Same SPs in Low Detail Mode* on (the default), your SPs are the same with that mode
-  and without it: the level's high detail objects are created too, but not drawn and not collided with. It costs
-  part of the FPS that mode gains. With the setting off, SPs placed with Low Detail Mode are kept separately from
-  the others. A level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs
+  and without it: the level's high detail objects are created too, but not drawn and not collided with. In big
+  levels that costs most of the FPS the mode gains: if you play with it for FPS, turn the setting off. With it
+  off, SPs placed with Low Detail Mode are kept separately from the others. A level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs
   too, a notice says they're hidden until you delete those.
 - **Sharing.** In the SP list, **Export** saves the SPs you pick to a `.spcreator` file. **Import** opens such a
   file: **Add** adds its SPs to yours, and **Replace all** puts them in place of yours (**Save and replace** keeps
@@ -157,6 +157,12 @@ as any visit to a site. With *Check for updates* off in the settings, nothing is
 - While the file window of **Export** or **Import** is open, don't click the game: in full screen the window
   goes behind it, and clicking the game doesn't bring it back. If that happens, right-click the game on the
   taskbar and pick *Close window*: the game stays open, and the file window comes back.
+- In some levels, objects that triggers move after the player (a speed portal that follows them, say) can stand
+  elsewhere at the start from an SP, just as at the game's own practice checkpoints. The auto part may then take a
+  portal your run didn't.
+- In your own levels (from the editor) with a mod that changes the level's objects (Eclipse's Layout Mode), no notice
+  says that your SPs there were placed without that mod, or with it: the SP list is just empty. Turn the mod off (or
+  on) and enter the level again.
 
 ## Building
 

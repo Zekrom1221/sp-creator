@@ -860,7 +860,7 @@ protected:
 
         // To: a percent, typed or one of the SPs' past the start (the arrows), 100: the level's end.
         m_percent = TextInput::create(FIELD_WIDTH, "0");
-        m_percent->setFilter("0123456789.");
+        m_percent->setFilter("0123456789.,");
         m_percent->setMaxCharCount(5);
         m_percent->setCallback([this](std::string const& typed) { this->typedPercent(typed); });
         m_percent->setID("loop-to-percent"_spr);
@@ -959,10 +959,6 @@ protected:
         m_mainLayer->addChildAtPosition(noted, Anchor::Center, {at.x + 16.f + label->getScaledContentWidth() + 8.f, at.y});
     }
 
-    static float xOf(core::SP const& sp) {
-        return sp ? sp->x : -std::numeric_limits<float>::infinity();
-    }
-
     // "SP 3 (20.0%)" or "3. Name (20.0%)"; "SP 3" or "3. Name".
     static std::string spCaption(core::SP const& sp, bool percent) {
         auto const& sps = core::sps();
@@ -973,7 +969,7 @@ protected:
     }
 
     bool endPast() const {
-        return m_setup.to ? m_setup.to->x > xOf(m_setup.from) : m_setup.toPercent > core::loopFromPercent(m_setup);
+        return core::loopEndPast(m_setup);
     }
 
     // The level start, then the SPs: round from either end.
@@ -997,9 +993,11 @@ protected:
     // Where the arrows take the end: the SPs past the start, the level's end.
     std::vector<Stop> stops() const {
         std::vector<Stop> out;
-        float from = xOf(m_setup.from);
+        // The SPs far enough past the start for a part.
         for (auto const& sp : core::sps()) {
-            if (sp->x > from) out.push_back({sp, sp->percent});
+            auto setup = m_setup;
+            setup.to = sp;
+            if (core::loopEndPast(setup)) out.push_back({sp, sp->percent});
         }
         out.push_back({});
         return out;
@@ -1051,10 +1049,12 @@ protected:
 
     // Its own percent, to a tenth (not one of the stops even if it's the same).
     void typedPercent(std::string const& typed) {
-        // One dot and one digit after it, at most 100: the field shows what is used.
+        // One dot and one digit after it, at most 100: the field shows what is used. A comma is a dot (the decimal
+        // sign in Russian).
         std::string clean;
         size_t dot = std::string::npos;
         for (char c : typed) {
+            if (c == ',') c = '.';
             if (c == '.') {
                 if (dot != std::string::npos) continue;
                 dot = clean.size();
@@ -1125,6 +1125,7 @@ protected:
         auto pause = m_pause;
         auto from = m_setup.from;
         core::playFrom(from);
+        core::notifyLoopOn();
         if (m_started) m_started();
         this->onClose(nullptr);
         // Restarting resumes the game; the restart goes to the part's start.
@@ -1157,6 +1158,7 @@ protected:
     static constexpr float WIDTH = 460.f, HEIGHT = 290.f;
     static constexpr float LIST_WIDTH = 420.f, LIST_HEIGHT = 180.f, ROW_HEIGHT = 32.f;
     static constexpr float BUTTONS_WIDTH = 110.f;
+    static constexpr ccColor3B LOOP_OFF_COLOR = {110, 110, 110};  // the repeat button while no part repeats
     // An SP's own length in its row (each SP's row on a frame of its own), left of its buttons: "-", a slider, "+", a
     // little below their line, and the length above the slider.
     static constexpr float CONTROL_WIDTH = 106.f, SLIDER_WIDTH = 60.f;
@@ -1282,6 +1284,10 @@ protected:
         if (state.on) {
             auto on = core::loopSetup();
             part = text::format(Msg::LoopPart, core::loopFromPercent(on), core::loopToPercent(on));
+        }
+        // Green while a part repeats, dimmed while none does (it opens the popup all the same).
+        if (auto spr = typeinfo_cast<CCSprite*>(m_loopButton->getNormalImage())) {
+            spr->setColor(state.on ? ccColor3B{255, 255, 255} : LOOP_OFF_COLOR);
         }
         m_loopPart->setString(part.c_str());
         m_loopPart->setFntFile(text::fontFor(part));
