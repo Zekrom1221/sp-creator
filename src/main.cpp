@@ -1109,6 +1109,20 @@ void undoOthersAtSpawn(PlayLayer* pl, StartPoint const& sp) {
     if (dual) log::warn("SP {}: dual changed after the restart, not put back", sp.id);
 }
 
+// An SP whose auto part starts just past a portal of a flying mode: its checkpoint has the ground and the ceiling still
+// moving in, and the game's move from there stops half way. They'd stay there, bars over the screen all the attempt
+// (Slaughterhouse SP, a wave 0.1 s past its portal: 24 units in instead of 11). They're put where the portal brings
+// them, at once (that stops the move), as the game does: only what's drawn, the mode's bounds are the game state's.
+// Not in dual mode (two corridors).
+void groundInPlace(PlayLayer* pl, StartPoint const& sp) {
+    auto& gs = pl->m_gameState;
+    auto portal = gs.m_lastActivatedPortal1;
+    if (!gs.m_flyGroundActive || gs.m_isDualMode || !portal || gs.m_lastModeHeight <= 0.f || !pl->m_groundLayer) return;
+    pl->animateInDualGroundNew(portal, gs.m_lastModeHeight, true, 0.f);
+    log::info("SP {}: the ground of the flying mode in place at once (portal at x {:.1f}, height {:.0f})", sp.id,
+        portal->getPositionX(), gs.m_lastModeHeight);
+}
+
 // The recorded state at c (in steps: another tick rate) to put the player in, as frameAt has it; `nextInput`: the
 // step of the next input the replay hasn't pressed yet. None where the game's steps take the player on: from the
 // last frame to the handoff, and where something happens between frames.
@@ -1313,6 +1327,7 @@ void playStep(PlayLayer* pl, double unit) {
     pb.cursor += unit;
     if (k == 0) {
         undoOthersAtSpawn(pl, sp);
+        groundInPlace(pl, sp);
         // Loading the checkpoint puts the camera on its target instead of where it was (tens of units off in height in
         // BPATA's static camera), and the next frames would ease back from there: start where the run had it. Across,
         // on a screen of another shape (placed on 16:9, played on 16:10) the run's place is off by the difference, 23
@@ -1812,6 +1827,14 @@ void restartFrom(PlayLayer* pl, Entry to) {
     if (pl->m_isPracticeMode) pl->removeAllCheckpoints();
     choose(std::move(to), true);
     pl->resetLevel();
+    // At a startpos of the level the game's restart leaves the song where it was (Kyouki Pro: it plays on from
+    // the attempt before). Startpos switchers call startMusic after it: it plays the song from the startpos's
+    // time and makes the game's checkpoint for the startpos. An SP's own checkpoint has its music.
+    if (!g_session.active && g_session.activeLevel) {
+        pl->startMusic();
+        log::info("Music from the level's startpos at x {:.1f}: {} ms", g_session.activeLevel->getPositionX(),
+            FMODAudioEngine::sharedEngine()->getMusicTimeMS(0));
+    }
 }
 
 // The game's own startpos picker on the pause menu (its arrows and label, 2.2091: in the player's own levels, and

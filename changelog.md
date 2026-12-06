@@ -43,6 +43,10 @@
 - An SP placed during a lag spike or at a low FPS is no longer taken for a damaged one: the next time you entered
   the level, it didn't load (*SPs that couldn't be loaded: 1*), and it was set aside.
 - After a restart, the startpos icons of SPs in view no longer flash on the screen for a moment.
+- Our switcher at a startpos of the level now plays the music from there, as the game and other switchers do.
+  Before, the song went on from the attempt before.
+- An SP placed just after the portal of a flying mode (ship, wave and the like) no longer starts with the ground and
+  the ceiling stuck half way in: black bars over the screen for the whole attempt.
 
 ## v1.0.0
 

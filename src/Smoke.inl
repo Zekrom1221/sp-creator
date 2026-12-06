@@ -475,6 +475,8 @@ void smokeForeignCounter(bool on) {
     if (!on) g_smoke.restores.push_back([] { storage::foreignCounter(true); });
 }
 
+GJGameLevel* smokeLevelFromFile(std::string const& name);
+
 void startSmokeTest() {
     auto path = smokeTestPath("");
     std::error_code ec;
@@ -488,6 +490,8 @@ void startSmokeTest() {
     auto root = std::move(res).unwrap();
     int id = static_cast<int>(root["level"].asInt().unwrapOr(1));
     auto level = id < 100 ? GameLevelManager::get()->getMainLevel(id, false) : GameLevelManager::get()->getSavedLevel(id);
+    // Or one only in memory, from a file (smokeLevelFromFile).
+    if (auto file = root["level_file"].asString(); file.isOk()) level = smokeLevelFromFile(file.unwrap());
     // Or one of the player's own levels, by name.
     if (auto name = root["editor_level"].asString(); name.isOk()) {
         level = nullptr;
@@ -1846,7 +1850,33 @@ void smokeDescribe(std::string const& tag) {
     }
 }
 
+// "file:<name>": a level only in memory, from <name> in the mod's folder: the inside of its <d> in the game's save (a
+// player's level the copy hasn't got). Not in any of the game's lists, so nothing saves it; the same one each time.
+GJGameLevel* smokeLevelFromFile(std::string const& name) {
+    static std::unordered_map<std::string, Ref<GJGameLevel>> loaded;
+    if (auto it = loaded.find(name); it != loaded.end()) return it->second;
+    auto path = disk::saveDir() / std::filesystem::path(utils::string::utf8ToWide(name));
+    auto text = disk::readString(path);
+    if (!text) {
+        log::error("Smoke test: level file {}: {}", name, text.unwrapErr());
+        return nullptr;
+    }
+    DS_Dictionary dict;
+    std::string xml = "<?xml version=\"1.0\"?><plist version=\"1.0\" gjver=\"2.0\"><dict>" + text.unwrap() + "</dict></plist>";
+    if (!dict.loadRootSubDictFromString(xml)) {
+        log::error("Smoke test: level file {} doesn't read", name);
+        return nullptr;
+    }
+    auto level = GJGameLevel::createWithCoder(&dict);
+    if (!level) return nullptr;
+    log::info("Smoke test: level {} \"{}\" from file {}, type {}, {} bytes of level string", level->m_levelID.value(),
+        std::string(level->m_levelName), name, static_cast<int>(level->m_levelType), level->m_levelString.size());
+    loaded[name] = level;
+    return level;
+}
+
 GJGameLevel* smokeLevel(std::string const& what) {
+    if (what.starts_with("file:")) return smokeLevelFromFile(what.substr(5));
     if (auto id = utils::numFromString<int>(what); id.isOk()) {
         int i = id.unwrap();
         return i < 100 ? GameLevelManager::get()->getMainLevel(i, false) : GameLevelManager::get()->getSavedLevel(i);
@@ -2376,6 +2406,26 @@ void nextAction() {
     if (op == "restart") {
         pl->resetLevel();
         return afterFrames(30, nextAction);
+    }
+    // "rawswitch:<n>": as another mod's switcher goes, to the level's n-th startpos (0: the level start), and
+    // whether the game has a checkpoint for it before and after.
+    if (op == "rawswitch") {
+        auto const& level = g_session.levelStartPoses;
+        int n = arg(0, 0);
+        StartPosObject* obj = n > 0 && n <= static_cast<int>(level.size()) ? level[n - 1].object : nullptr;
+        // ":m" startMusic after, ":s" all music stopped before, ":p" m_musicPrepared off before.
+        auto how = args.size() > 1 ? args[1] : std::string();
+        bool before = checkpointOf(pl, obj) != nullptr;
+        bool prepared = pl->m_musicPrepared;
+        if (how == "s") FMODAudioEngine::sharedEngine()->stopAllMusic(true);
+        if (how == "p") pl->m_musicPrepared = false;
+        pl->setActiveStartPosObject(obj);
+        pl->resetLevel();
+        if (how == "m") pl->startMusic();
+        log::info("Smoke test: RAWSWITCH {} {}: startpos x {:.1f}, the game's checkpoint before {}, after {}, music "
+            "prepared before {}, after {}, music {} ms", n, how, obj ? obj->getPositionX() : 0.f, before,
+            checkpointOf(pl, obj) != nullptr, prepared, pl->m_musicPrepared, FMODAudioEngine::sharedEngine()->getMusicTimeMS(0));
+        return next();
     }
     if (op == "reenter") return smokeEnter(t.level);
     if (op == "level") {
@@ -3628,6 +3678,31 @@ void nextAction() {
     }
     if (op == "shot") {
         captureScreen(rest + ".png");
+        return next();
+    }
+    // "groundin": the ground and ceiling of the mode's corridor put in place at once, as the game does at its portal
+    // (a probe: animateInDualGroundNew with the last portal and the mode's height).
+    if (op == "groundin") {
+        auto& gs = pl->m_gameState;
+        auto portal = gs.m_lastActivatedPortal1;
+        log::info("Smoke test: GROUNDIN: portal {} at x {:.1f}, height {:.1f}", portal ? portal->m_objectID : -1,
+            portal ? portal->getPositionX() : 0.f, gs.m_lastModeHeight);
+        if (portal) pl->animateInDualGroundNew(portal, gs.m_lastModeHeight, true, 0.f);
+        return next();
+    }
+    // "camstate:<label>": the camera, the mode's corridor and the ground and ceiling bars, to the log.
+    if (op == "camstate") {
+        auto& gs = pl->m_gameState;
+        auto groundY = [](GJGroundLayer* g) { return g ? fmt::format("{:.1f}{}", g->getPositionY(), g->isVisible() ? "" : " hidden") : std::string("none"); };
+        log::info("Smoke test: CAMSTATE {}: player {:.1f},{:.1f} {}; camera {:.1f},{:.1f} zoom {:.3f} (target {:.3f}) angle "
+            "{:.1f}; portalY {:.1f}, lastModeHeight {:.1f}, flyCameraY {:.1f}, flyCameraTargetY {:.1f}, flyGroundActive {}, "
+            "free mode {}, dual {}, static camera {}, gameplay offset {},{}; middle ground {:.1f}; ground {}, ceiling {}; "
+            "camera center Y {:.1f}", rest, pl->m_player1->m_position.x, pl->m_player1->m_position.y,
+            pl->m_player1->m_isDart ? "wave" : pl->m_player1->m_isShip ? "ship" : "other", gs.m_cameraPosition.x,
+            gs.m_cameraPosition.y, gs.m_cameraZoom, gs.m_targetCameraZoom, gs.m_cameraAngle, gs.m_portalY,
+            gs.m_lastModeHeight, gs.m_flyCameraY, gs.m_flyCameraTargetY, gs.m_flyGroundActive, gs.m_isFreeMode,
+            gs.m_isDualMode, gs.m_staticCameraActive, gs.m_gameplayOffsetX, gs.m_gameplayOffsetY, gs.m_middleGroundOffsetY,
+            groundY(pl->m_groundLayer), groundY(pl->m_groundLayer2), gs.m_cameraCenterY);
         return next();
     }
     if (op == "damage") {
