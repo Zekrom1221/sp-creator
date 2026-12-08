@@ -72,6 +72,8 @@ the mod's settings (none by default) turns on or off the last part you set up si
 In the mod's settings:
 
 - the keys, and *SP switcher keys*: the mod's own SP switcher (the `,` and `.` keys) on or off;
+- *Notice on switching SPs* (on by default): a notice each time you switch to an SP, a startpos of the level or
+  the level start. Warnings show either way;
 - *SP recording*: to place an SP at any moment, the mod keeps a short record of your run. *Always*, *Only in
   practice*, or *Off*: then no SPs can be placed, and starting from your SPs works as always;
 - *Same SPs in Low Detail Mode* (see "Your SPs");
@@ -99,11 +101,12 @@ as any visit to a site. With *Check for updates* off in the settings, nothing is
   it. SPs with a reserve take about twice the disk space. SPs placed before v1.1.0 can be made shorter,
   and back up to their own length. If the auto part doesn't go there the way your run did, the length stays as it
   was, and a notice says so.
-- **Low Detail Mode.** With *Same SPs in Low Detail Mode* on (the default), your SPs are the same with that mode
-  and without it: the level's high detail objects are created too, but not drawn and not collided with. In big
-  levels that costs most of the FPS the mode gains: if you play with it for FPS, turn the setting off. With it
-  off, SPs placed with Low Detail Mode are kept separately from the others. A level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs
-  too, a notice says they're hidden until you delete those.
+- **Low Detail Mode.** SPs placed with Low Detail Mode are kept separately from the others. With *Same SPs in Low
+  Detail Mode* on (it's off by default), your SPs are the same with that mode and without it, and you can share
+  them with players who play without it: the level's high detail objects are created too, but not drawn and not
+  collided with. The cost: in big levels most of the FPS the mode gains, and what the level's creator made for
+  that mode alone doesn't show. A level that already has SPs kept separately for Low Detail Mode keeps them so; if
+  it has shared SPs too, a notice says they're hidden until you delete those.
 - **Sharing.** In the SP list, **Export** saves the SPs you pick to a `.spcreator` file. **Import** opens such a
   file: **Add** adds its SPs to yours, and **Replace all** puts them in place of yours (**Save and replace** keeps
   yours as a version, **Delete and replace** deletes them). Import files only from people you trust. A

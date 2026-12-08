@@ -57,15 +57,21 @@
         },
         "ldm-shared": {
             "type": "bool",
-            "default": true,
+            "default": false,
             "name": "Same SPs in Low Detail Mode",
-            "description": "On: in <cy>Low Detail Mode</c> the level's high detail objects are made too, but not drawn and not collided with, so your SPs are the same with that mode and without it. In big levels that takes back most of the FPS that mode gives: if you play with it for FPS, turn this off. Off: SPs placed with <cy>Low Detail Mode</c> are apart from the others. A level that already has SPs placed apart keeps them so. Applies when you enter a level."
+            "description": "Off: SPs placed with <cy>Low Detail Mode</c> are apart from the others. On: in that mode the level's high detail objects are made too, but not drawn and not collided with, so your SPs are the same with that mode and without it, and you can share them with players who play without it. The cost: in big levels most of the FPS that mode gives, and what the level's creator made for that mode alone doesn't show. A level that already has SPs placed apart keeps them so. Applies when you enter a level."
         },
         "switcher": {
             "type": "bool",
             "default": true,
             "name": "SP switcher keys",
             "description": "Switch SPs with the two keys below. Other startpos switchers see the SPs too."
+        },
+        "switch-notice": {
+            "type": "bool",
+            "default": true,
+            "name": "Notice on switching SPs",
+            "description": "A notice each time you switch to an SP, a startpos of the level or the level start: <cy>SP 3/10 (45%) 0.6 s</c>. Warnings show either way."
         },
         "hide-level-startposes": {
             "type": "bool",

@@ -30,11 +30,14 @@ SPs, delete the SP it starts or ends at, leave the level or turn on practice mod
 ## Settings
 
 - The keys, and <cy>SP switcher keys</c>: the mod's own SP switcher (the <cy>,</c> and <cy>.</c> keys) on or off.
+- <cy>Notice on switching SPs</c> (on by default): a notice each time you switch to an SP, a startpos of the level
+  or the level start. Warnings show either way.
 - <cy>SP recording</c>: to place an SP at any moment, the mod keeps a short record of your run. <cy>Always</c>,
   <cy>Only in practice</c>, or <cy>Off</c>: then no SPs can be placed, and starting from your SPs works as always.
-- <cy>Same SPs in Low Detail Mode</c> (on by default): your SPs are the same with that mode and without it. The
-  level's high detail objects are created too, not drawn and not collided with. In big levels that costs most
-  of the FPS the mode gains: if you play with it for FPS, turn this off.
+- <cy>Same SPs in Low Detail Mode</c> (off by default): your SPs are the same with that mode and without it, and
+  you can share them with players who play without it. The level's high detail objects are created too, not drawn
+  and not collided with. The cost: in big levels most of the FPS the mode gains, and what the level's creator made
+  for that mode alone doesn't show.
 - <cy>Auto part length</c> (for the SPs you place from then on) and <cy>Auto part reserve</c>: see "Your SPs".
 - <cy>Block control in the auto part</c>: on, your clicks in the auto part do nothing; off, a click there gives
   you control right away.

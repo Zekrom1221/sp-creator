@@ -3422,6 +3422,39 @@ void nextAction() {
         else log::info("Smoke test: IDMAP {}: {} objects", rest, i);
         return next();
     }
+    // "hdtriggers:<tag>[:<group>]": the high detail triggers the player has passed (by position), and with a group how
+    // many of its objects are toggled off: a high detail toggle trigger's group, to see whether it fired (Б9: with
+    // "ldm-shared" they fire as in a full entry, though out of the sections).
+    if (op == "hdtriggers") {
+        float px = pl->m_player1->getPositionX();
+        int behind = 0, spawnOnly = 0;
+        std::vector<std::string> passed;
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            auto fx = typeinfo_cast<EffectGameObject*>(obj);
+            if (!fx || !obj->m_isHighDetail || obj->getPositionX() >= px || obj->getPositionX() < 0.f) continue;
+            if (fx->m_isSpawnTriggered || fx->m_isTouchTriggered) {
+                spawnOnly++;
+                continue;
+            }
+            behind++;
+            if (passed.size() < 5) passed.push_back(fmt::format("{}@{:.0f}", obj->m_objectID, obj->getPositionX()));
+        }
+        int members = 0, off = 0;
+        if (args.size() > 1) {
+            int group = arg(1, 0);
+            for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+                bool in = false;
+                for (short i = 0; obj->m_groups && i < obj->m_groupCount; i++) in |= (*obj->m_groups)[i] == group;
+                if (!in) continue;
+                members++;
+                off += obj->m_isGroupDisabled;
+            }
+        }
+        log::info("Smoke test: HDTRIGGERS {}: player x {:.0f}, high detail triggers passed {} [{}], spawn/touch ones {}; "
+            "group {}: {} objects, {} toggled off", args.empty() ? "" : args[0], px, behind, fmt::join(passed, " "),
+            spawnOnly, args.size() > 1 ? args[1] : "-", members, off);
+        return next();
+    }
     // "level_ldm:<level>,<toggled 0/1>,<has it 0/1>": the level's Low Detail Mode flags set before entering it, as
     // Eclipse's Auto LDM sets the toggle on the level page (the test enters without that page).
     if (op == "level_ldm") {
@@ -3648,6 +3681,14 @@ void nextAction() {
     }
     if (op.starts_with("update_")) return smokeUpdate(op, rest);
     // "notice_layout:<tag>": the shown notification's icon to the left or right of its text.
+    // "say:<name>": a warning the mod gives, shown as it would be (for its screenshot).
+    if (op == "say") {
+        static std::map<std::string, Msg> const said{{"outoforder", Msg::OutOfOrder},
+            {"without_ldm", Msg::SPsWithoutLowDetail}, {"for_full", Msg::ForFullDetail}};
+        if (auto it = said.find(std::string(rest)); it != said.end()) notify(NotificationIcon::Warning, it->second);
+        else log::error("Smoke test: SAY: no {}", rest);
+        return afterFrames(30, nextAction);
+    }
     if (op == "notice_layout") {
         auto icon = g_notice ? g_notice->getIcon() : nullptr;
         auto label = g_notice ? findFirstChildRecursive<geode::Label>(g_notice, [](geode::Label*) { return true; }) : nullptr;

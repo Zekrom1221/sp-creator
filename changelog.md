@@ -16,10 +16,14 @@
   shorter, and back up to their own length.
 - **The auto part is exactly as long as set**, and the notices on placing or switching SPs show its length:
   *SP 3/21 (8.2%) 0.6 s*.
-- **Same SPs in Low Detail Mode** (on by default): with that mode on, the level's high detail objects are
-  created too, but not drawn and not collided with, so your SPs are the same with Low Detail Mode and without it.
-  In big levels that costs most of the FPS the mode gains: if you play with it for FPS, turn the setting off. A
-  level that already has SPs kept separately for Low Detail Mode keeps them so; if it has shared SPs too, a notice says they're hidden until you delete those.
+- **Same SPs in Low Detail Mode** (off by default): with it on, in that mode the level's high detail objects are
+  created too, but not drawn and not collided with, so your SPs are the same with Low Detail Mode and without it,
+  and you can share them with players who play without it. The cost: in big levels most of the FPS the mode
+  gains, and what the level's creator made for that mode alone doesn't show. A level that already has SPs kept
+  separately for Low Detail Mode keeps them so; if it has shared SPs too, a notice says they're hidden until you
+  delete those.
+- **Notice on switching SPs** setting (on by default): turn it off, and switching SPs shows no notice. Warnings
+  show either way.
 - **Mods that change a level's objects** (Eclipse's Layout Mode) no longer turn SPs off: SPs placed with such a
   mod are kept separately from those placed without it. If the level's SPs were placed without it, a notice tells
   you to turn it off.

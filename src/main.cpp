@@ -1501,6 +1501,13 @@ std::string goingTo(Entry const& e) {
     return label + " " + length;
 }
 
+// The notice on switching to `e` (the keys, the SP list's play button, the repeat key), unless the setting
+// "switch-notice" is off. Warnings show either way.
+void notifySwitch(Entry const& e) {
+    if (!Mod::get()->getSettingValue<bool>("switch-notice")) return;
+    notify(goingTo(e));
+}
+
 // What the switcher goes through: the level start, then the SPs and the level's startposes in the switcher by x, as
 // other mods' switchers have them (Eclipse's, MegaHack's: the startposes by x, the level's first at the same x).
 std::vector<Entry> entries() {
@@ -2009,7 +2016,7 @@ bool loopKey() {
     }
     if (!core::startLoop(g_loop.setup)) return true;
     Entry to{g_loop.setup.from};
-    notify(goingTo(to));
+    notifySwitch(to);
     core::notifyLoopOn();
     if (paused) restartPaused(pl, to);
     else restartFrom(pl, to);
@@ -2090,7 +2097,7 @@ bool switchSP(int dir) {
     auto at = std::find(list.begin(), list.end(), current());
     int i = at == list.end() ? 0 : static_cast<int>(at - list.begin());
     auto to = list[(i + dir + n) % n];
-    notify(goingTo(to));
+    notifySwitch(to);
     if (paused) restartPaused(pl, to);
     else restartFrom(pl, to);
     return true;
@@ -2242,7 +2249,7 @@ void select(SP const& sp) {
 void playFrom(SP const& sp) {
     prepareRestart();
     choose(sp, true);
-    ::notify(goingTo(Entry{sp}));
+    ::notifySwitch(Entry{sp});
 }
 
 void prepareRestart() {

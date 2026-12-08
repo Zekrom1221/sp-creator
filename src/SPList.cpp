@@ -1062,6 +1062,8 @@ protected:
             else if (dot != std::string::npos && clean.size() > dot + 1) continue;
             clean += c;
         }
+        // ",5" is 0.5: the zero before the dot shown.
+        if (clean.starts_with('.')) clean.insert(0, "0");
         float value = utils::numFromString<float>(clean).unwrapOr(0.f);
         if (value > 100.f) clean = "100";
         if (clean != typed) m_percent->setString(clean);
@@ -1158,7 +1160,6 @@ protected:
     static constexpr float WIDTH = 460.f, HEIGHT = 290.f;
     static constexpr float LIST_WIDTH = 420.f, LIST_HEIGHT = 180.f, ROW_HEIGHT = 32.f;
     static constexpr float BUTTONS_WIDTH = 110.f;
-    static constexpr ccColor3B LOOP_OFF_COLOR = {110, 110, 110};  // the repeat button while no part repeats
     // An SP's own length in its row (each SP's row on a frame of its own), left of its buttons: "-", a slider, "+", a
     // little below their line, and the length above the slider.
     static constexpr float CONTROL_WIDTH = 106.f, SLIDER_WIDTH = 60.f;
@@ -1284,10 +1285,6 @@ protected:
         if (state.on) {
             auto on = core::loopSetup();
             part = text::format(Msg::LoopPart, core::loopFromPercent(on), core::loopToPercent(on));
-        }
-        // Green while a part repeats, dimmed while none does (it opens the popup all the same).
-        if (auto spr = typeinfo_cast<CCSprite*>(m_loopButton->getNormalImage())) {
-            spr->setColor(state.on ? ccColor3B{255, 255, 255} : LOOP_OFF_COLOR);
         }
         m_loopPart->setString(part.c_str());
         m_loopPart->setFntFile(text::fontFor(part));
