@@ -203,7 +203,10 @@ Result<> checkLevel(matjson::Value const& level, storage::LevelInfo const& open)
         return Err(text::format(Msg::OtherLevel, name));
     }
     if (key.ends_with(LOW_DETAIL_SUFFIX) != open.key.ends_with(LOW_DETAIL_SUFFIX)) {
-        return fail(key.ends_with(LOW_DETAIL_SUFFIX) ? Msg::ForLowDetail : Msg::ForFullDetail);
+        if (key.ends_with(LOW_DETAIL_SUFFIX)) {
+            return fail(storage::keepsHighDetail(PlayLayer::get()) ? Msg::ForLowDetailApart : Msg::ForLowDetail);
+        }
+        return fail(Mod::get()->getSettingValue<bool>("ldm-shared") ? Msg::ForFullDetailApart : Msg::ForFullDetail);
     }
     if (setPart(key) != setPart(open.key)) return fail(setPart(key).empty() ? Msg::ForWithoutOtherMod : Msg::ForOtherMod);
     // Made in GD 2.2081 for this level version: open() converts them. For another version of it: that's what's wrong,

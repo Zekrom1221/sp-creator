@@ -77,7 +77,9 @@ namespace text {
         OtherVersion,
         OtherGame,        // {game version}
         ForLowDetail,
+        ForLowDetailApart,
         ForFullDetail,
+        ForFullDetailApart,
         ForOtherMod,
         ForWithoutOtherMod,
         OtherModLabel,    // a level's SPs for another mod's objects, in the storage list

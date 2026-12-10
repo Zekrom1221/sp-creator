@@ -3684,7 +3684,8 @@ void nextAction() {
     // "say:<name>": a warning the mod gives, shown as it would be (for its screenshot).
     if (op == "say") {
         static std::map<std::string, Msg> const said{{"outoforder", Msg::OutOfOrder},
-            {"without_ldm", Msg::SPsWithoutLowDetail}, {"for_full", Msg::ForFullDetail}};
+            {"without_ldm", Msg::SPsWithoutLowDetail}, {"for_full", Msg::ForFullDetail},
+            {"for_ldm_apart", Msg::ForLowDetailApart}, {"for_full_apart", Msg::ForFullDetailApart}};
         if (auto it = said.find(std::string(rest)); it != said.end()) notify(NotificationIcon::Warning, it->second);
         else log::error("Smoke test: SAY: no {}", rest);
         return afterFrames(30, nextAction);
